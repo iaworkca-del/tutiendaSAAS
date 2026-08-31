@@ -1,0 +1,13 @@
+{
+  "name": "Tu Tienda",
+  "short_name": "Tu Tienda",
+  "description": "SaaS POS multiempresa para tiendas y bodegas.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAFAF7",
+  "theme_color": "#16A34A",
+  "icons": [
+    { "src": "/logo.png", "sizes": "2000x2000", "type": "image/png", "purpose": "any" },
+    { "src": "/og-image.png", "sizes": "630x630", "type": "image/png", "purpose": "any" }
+  ]
+}

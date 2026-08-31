@@ -1,0 +1,57 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+
+# Env files: nunca deben subirse a git. En Cloudflare Workers las variables
+# se configuran por wrangler/dashboard (VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY
+# son publicas y van ahi; SUPABASE_SERVICE_ROLE_KEY solo se usa en scripts/*.mjs
+# locales y nunca debe salir de esta maquina).
+.env
+.env.local
+.env.*.local
+
+# Local AI / agent tooling artifacts
+.claude/
+.codex/
+
+dist
+dist-ssr
+.output
+.vinxi
+.tanstack/**
+.nitro
+.wrangler/
+*.local
+
+# Wrangler / Cloudflare
+.wrangler/
+.dev.vars
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Lovable internal working files
+.lovable/
+
+# PLR delivery output
+entrega-plr/
+*.zip
+
+# Guía interna generada desde el .md (se regenera con md2html)
+_taller-plr/GUIA-PLR.html
+_taller-plr/GUIA-PLR.doc
