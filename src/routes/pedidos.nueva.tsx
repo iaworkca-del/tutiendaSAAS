@@ -34,6 +34,7 @@ import { useDemoSession } from "@/hooks/useDemoSession";
 import { ALL_LOCATIONS } from "@/lib/currentLocation";
 import { blockDemoAction } from "@/lib/demoMode";
 import { getProductImage, getProductVisual } from "@/lib/productVisuals";
+import { resolveUnitPrice, isWholesaleActive } from "@/lib/pricing";
 import { createOrder, fetchProductVariants, getErrorMessage } from "@/services/appData";
 import type { Product, ProductVariant } from "@/types";
 
@@ -52,6 +53,8 @@ interface Row {
   image: string | null;
   qty: number;
   price: number;
+  isWholesalePrice?: boolean;
+  priceManuallyEdited?: boolean;
 }
 
 function NuevoPedido() {
@@ -98,13 +101,26 @@ function NuevoPedido() {
   const total = rows.reduce((sum, row) => sum + row.qty * row.price, 0);
 
   const addRow = (product: Product, variant?: ProductVariant) => {
-    const price = variant ? (variant.priceOverride ?? product.price) : product.price;
+    const variantOverride = variant?.priceOverride ?? null;
+    const price = resolveUnitPrice(product, 1, variantOverride);
     setRows((current) => {
       const existing = current.findIndex(
         (row) => row.productId === product.id && row.variantId === (variant?.id ?? null),
       );
       if (existing >= 0) {
-        return current.map((row, i) => (i === existing ? { ...row, qty: row.qty + 1 } : row));
+        return current.map((row, i) => {
+          if (i !== existing) return row;
+          const newQty = row.qty + 1;
+          if (row.priceManuallyEdited || row.variantId) {
+            return { ...row, qty: newQty }; // no tocar precio manual ni de variante
+          }
+          return {
+            ...row,
+            qty: newQty,
+            price: resolveUnitPrice(product, newQty, variantOverride),
+            isWholesalePrice: isWholesaleActive(product, newQty, variantOverride),
+          };
+        });
       }
       return [
         ...current,
@@ -116,6 +132,8 @@ function NuevoPedido() {
           image: getProductImage(product),
           qty: 1,
           price,
+          isWholesalePrice: isWholesaleActive(product, 1, variantOverride),
+          priceManuallyEdited: false,
         },
       ];
     });
@@ -326,7 +344,16 @@ function NuevoPedido() {
                                 value={row.qty}
                                 onChange={(e) => {
                                   const n = Math.trunc(Number(e.target.value));
-                                  updateRow(idx, { qty: Number.isFinite(n) ? Math.max(0, n) : 0 });
+                                  const qty = Number.isFinite(n) ? Math.max(0, n) : 0;
+                                  if (row.priceManuallyEdited || row.variantId || !product) {
+                                    updateRow(idx, { qty });
+                                    return;
+                                  }
+                                  updateRow(idx, {
+                                    qty,
+                                    price: resolveUnitPrice(product, qty),
+                                    isWholesalePrice: isWholesaleActive(product, qty),
+                                  });
                                 }}
                               />
                             </TableCell>
@@ -338,12 +365,21 @@ function NuevoPedido() {
                                 value={row.price}
                                 onChange={(e) => {
                                   const n = Number(e.target.value);
-                                  updateRow(idx, { price: Number.isFinite(n) ? Math.max(0, n) : 0 });
+                                  updateRow(idx, {
+                                    price: Number.isFinite(n) ? Math.max(0, n) : 0,
+                                    priceManuallyEdited: true,
+                                    isWholesalePrice: false,
+                                  });
                                 }}
                               />
                             </TableCell>
                             <TableCell className="text-right font-medium">
                               {formatMoney(row.qty * row.price)}
+                              {row.isWholesalePrice && (
+                                <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                  Mayor
+                                </span>
+                              )}
                             </TableCell>
                             <TableCell>
                               <Button

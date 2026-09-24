@@ -14,6 +14,7 @@ import { STORE_ROLE_LABELS, normalizeStoreRole } from "@/lib/permissions";
 import {
   mapCompanyToBusinessSettings,
   updateCompanyLogo,
+  uploadCompanyLogo,
   getErrorMessage,
 } from "@/services/appData";
 
@@ -63,6 +64,11 @@ function Perfil() {
               disabled={isDemo}
               fallback={<Store className="h-7 w-7 text-muted-foreground" />}
               hint="Aparece en el panel de tu tienda."
+              upload={
+                session?.companyId
+                  ? (_file, dataUrl) => uploadCompanyLogo(session.companyId as string, dataUrl)
+                  : undefined
+              }
             />
           </CardContent>
         </Card>

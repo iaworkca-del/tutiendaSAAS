@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/table";
 import { useDemoSession } from "@/hooks/useDemoSession";
 import { blockDemoAction } from "@/lib/demoMode";
-import { buildBackupExport, getErrorMessage } from "@/services/appData";
+import { buildFullBackupExport, uploadBackupCopy, getErrorMessage } from "@/services/appData";
 
 export const Route = createFileRoute("/backup")({ component: Backup });
 
@@ -56,10 +56,10 @@ function Backup() {
       blockDemoAction();
       return;
     }
-    if (!isReady) return;
+    if (!isReady || !session?.companyId) return;
     setIsGenerating(true);
     try {
-      const data = await buildBackupExport(session?.companyId);
+      const data = await buildFullBackupExport(session.companyId);
       const json = JSON.stringify(data, null, 2);
       const now = new Date();
       const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(
@@ -70,6 +70,13 @@ function Backup() {
       const id = `BK-${stamp}`;
       const size = humanSize(new Blob([json]).size);
       downloadJson(`${id}.json`, json);
+      try {
+        await uploadBackupCopy(session.companyId, `${id}.json`, json);
+      } catch (uploadError) {
+        // La descarga local ya se hizo; que falle la copia en la nube no debe
+        // impedir avisar que el backup se generó.
+        console.warn("[backup] No se pudo guardar la copia en la nube.", uploadError);
+      }
       setBackups((current) => [
         {
           id,
@@ -93,7 +100,7 @@ function Backup() {
         icon={Database}
         eyebrow="Sistema"
         title="Respaldo"
-        description="Descarga un respaldo completo de los datos de tu tienda."
+        description="Descarga un respaldo completo de tu tienda (inventario, ventas, pedidos, compras, caja, bancos y configuración) — también queda una copia guardada en la nube."
         actions={
           <Button variant="brand" disabled={isGenerating} onClick={handleGenerate}>
             <Database className="mr-1 h-4 w-4" />

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Minus,
   Plus,
@@ -436,6 +436,11 @@ function SaleCartContent({
                 )}
                 <p className="text-xs text-muted-foreground">
                   {formatMoney(item.price)} · {formatMoney(item.price * item.qty)}
+                  {item.isWholesalePrice && (
+                    <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                      Mayor
+                    </span>
+                  )}
                 </p>
               </div>
               <div className="flex items-center gap-1 rounded-full bg-muted p-0.5">
@@ -564,9 +569,39 @@ export function SaleCart({ className, ...props }: SaleCartProps & { className?: 
 export function MobileSaleCart(props: SaleCartProps) {
   const { formatMoney } = useBusinessSettings();
   const itemCount = props.cart.reduce((sum, item) => sum + item.qty, 0);
+  const [open, setOpen] = useState(false);
+  const isOpenRef = useRef(false);
+  isOpenRef.current = open;
+
+  // El carrito vive solo en memoria de /pos (useState, sin respaldo en storage).
+  // Sin esto, el botón/gesto "atrás" del teléfono no cierra la hoja: navega
+  // fuera de /pos, y al volver la página se monta de cero con el carrito
+  // vacío. Al abrir reservamos una entrada de historial; "atrás" la consume
+  // (popstate) y ese es el único lugar que decide cerrar la hoja — igual
+  // patrón que el catálogo público de Katálogo Digital.
+  useEffect(() => {
+    const onPopState = () => {
+      if (isOpenRef.current) setOpen(false);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const handleOpenChange = (next: boolean) => {
+    if (next) {
+      history.pushState({ mobileCart: true }, "");
+      setOpen(true);
+    } else if (isOpenRef.current) {
+      // Cerrado desde la propia hoja (X, tap afuera, Escape): deshace la
+      // entrada reservada; el popstate resultante es el que cierra de verdad.
+      history.back();
+    } else {
+      setOpen(false);
+    }
+  };
 
   return (
-    <Sheet>
+    <Sheet open={open} onOpenChange={handleOpenChange}>
       <div className="fixed inset-x-0 bottom-0 z-40 border-t border-border/60 bg-card/95 p-3 pb-safe shadow-soft backdrop-blur-xl lg:hidden">
         <div className="mx-auto flex max-w-md items-center gap-3">
           <div className="min-w-0 flex-1">

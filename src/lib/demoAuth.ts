@@ -9,6 +9,7 @@ import {
 import { getMarketByCountryCode } from "@/data/markets";
 import { supabase } from "@/integrations/supabase/client";
 import { syncBusinessSettingsWithSession } from "@/lib/businessSettings";
+import { clearPosCart } from "@/lib/posCart";
 import type { Tables } from "@/integrations/supabase/types";
 
 type CompanyRow = Tables<"companies">;
@@ -375,6 +376,7 @@ export async function registerLocalAccount({
 }
 
 export async function logout() {
+  clearPosCart(cachedSession);
   await supabase.auth.signOut();
   setCachedSession(null);
 }

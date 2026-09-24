@@ -63,6 +63,12 @@ export interface Product {
   variantAttributes?: string[];
   /** Orden manual en la cuadrícula del POS (arrastrar y soltar). */
   sortOrder?: number;
+  /** Precio por mayor (opcional). null = sin precio mayorista para este producto. */
+  wholesalePrice?: number | null;
+  /** Cantidad mínima en el carrito para que aplique wholesalePrice. null = sin umbral. */
+  wholesaleMinQty?: number | null;
+  /** Servicio (sin stock/sucursal/unidad/variantes) — se vende siempre, sin límite. */
+  isService?: boolean;
 }
 
 /** Una variante (SKU) de un producto: una combinación concreta de atributos. */
@@ -124,6 +130,10 @@ export interface Sale {
   paymentReference?: string | null;
   /** Usuario (perfil) que registró la venta. */
   sellerId?: string | null;
+  /** Sucursal donde se originó la venta (para saber qué cuenta bancaria le corresponde). */
+  locationId?: string | null;
+  /** N° del pedido que se facturó para generar esta venta, si vino de uno. */
+  orderNumber?: string | null;
 }
 export interface Purchase {
   id: string;
@@ -164,4 +174,6 @@ export interface CartItem {
   variantId?: string;
   /** Texto legible de la variante, ej. "Talla M / Color Rojo". */
   variantLabel?: string;
+  /** true si esta línea está actualmente al precio mayorista (para el badge "Mayor"). */
+  isWholesalePrice?: boolean;
 }

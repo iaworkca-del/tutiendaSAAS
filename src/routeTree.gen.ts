@@ -49,6 +49,7 @@ import { Route as PedidosIndexRouteImport } from './routes/pedidos.index'
 import { Route as PedidosNuevaRouteImport } from './routes/pedidos.nueva'
 import { Route as ProductosIndexRouteImport } from './routes/productos.index'
 import { Route as ProductosImportarRouteImport } from './routes/productos.importar'
+import { Route as ReciboSaleIdRouteImport } from './routes/recibo.$saleId'
 import { Route as VentasIndexRouteImport } from './routes/ventas.index'
 import { Route as VentasIdRouteImport } from './routes/ventas.$id'
 import { Route as DotlovableOauthConsentRouteImport } from './routes/[.]lovable.oauth.consent'
@@ -257,6 +258,11 @@ const ProductosImportarRoute = ProductosImportarRouteImport.update({
   path: '/productos/importar',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ReciboSaleIdRoute = ReciboSaleIdRouteImport.update({
+  id: '/recibo/$saleId',
+  path: '/recibo/$saleId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const VentasIndexRoute = VentasIndexRouteImport.update({
   id: '/ventas/',
   path: '/ventas/',
@@ -314,6 +320,7 @@ export interface FileRoutesByFullPath {
   '/inventario/kardex': typeof InventarioKardexRoute
   '/pedidos/nueva': typeof PedidosNuevaRoute
   '/productos/importar': typeof ProductosImportarRoute
+  '/recibo/$saleId': typeof ReciboSaleIdRoute
   '/ventas/$id': typeof VentasIdRoute
   '/admin/': typeof AdminIndexRoute
   '/compras/': typeof ComprasIndexRoute
@@ -360,6 +367,7 @@ export interface FileRoutesByTo {
   '/inventario/kardex': typeof InventarioKardexRoute
   '/pedidos/nueva': typeof PedidosNuevaRoute
   '/productos/importar': typeof ProductosImportarRoute
+  '/recibo/$saleId': typeof ReciboSaleIdRoute
   '/ventas/$id': typeof VentasIdRoute
   '/admin': typeof AdminIndexRoute
   '/compras': typeof ComprasIndexRoute
@@ -407,6 +415,7 @@ export interface FileRoutesById {
   '/inventario/kardex': typeof InventarioKardexRoute
   '/pedidos/nueva': typeof PedidosNuevaRoute
   '/productos/importar': typeof ProductosImportarRoute
+  '/recibo/$saleId': typeof ReciboSaleIdRoute
   '/ventas/$id': typeof VentasIdRoute
   '/admin/': typeof AdminIndexRoute
   '/compras/': typeof ComprasIndexRoute
@@ -455,6 +464,7 @@ export interface FileRouteTypes {
     | '/inventario/kardex'
     | '/pedidos/nueva'
     | '/productos/importar'
+    | '/recibo/$saleId'
     | '/ventas/$id'
     | '/admin/'
     | '/compras/'
@@ -501,6 +511,7 @@ export interface FileRouteTypes {
     | '/inventario/kardex'
     | '/pedidos/nueva'
     | '/productos/importar'
+    | '/recibo/$saleId'
     | '/ventas/$id'
     | '/admin'
     | '/compras'
@@ -547,6 +558,7 @@ export interface FileRouteTypes {
     | '/inventario/kardex'
     | '/pedidos/nueva'
     | '/productos/importar'
+    | '/recibo/$saleId'
     | '/ventas/$id'
     | '/admin/'
     | '/compras/'
@@ -594,6 +606,7 @@ export interface RootRouteChildren {
   InventarioKardexRoute: typeof InventarioKardexRoute
   PedidosNuevaRoute: typeof PedidosNuevaRoute
   ProductosImportarRoute: typeof ProductosImportarRoute
+  ReciboSaleIdRoute: typeof ReciboSaleIdRoute
   VentasIdRoute: typeof VentasIdRoute
   AdminIndexRoute: typeof AdminIndexRoute
   ComprasIndexRoute: typeof ComprasIndexRoute
@@ -888,6 +901,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProductosImportarRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/recibo/$saleId': {
+      id: '/recibo/$saleId'
+      path: '/recibo/$saleId'
+      fullPath: '/recibo/$saleId'
+      preLoaderRoute: typeof ReciboSaleIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/ventas/': {
       id: '/ventas/'
       path: '/ventas'
@@ -955,6 +975,7 @@ const rootRouteChildren: RootRouteChildren = {
   InventarioKardexRoute: InventarioKardexRoute,
   PedidosNuevaRoute: PedidosNuevaRoute,
   ProductosImportarRoute: ProductosImportarRoute,
+  ReciboSaleIdRoute: ReciboSaleIdRoute,
   VentasIdRoute: VentasIdRoute,
   AdminIndexRoute: AdminIndexRoute,
   ComprasIndexRoute: ComprasIndexRoute,

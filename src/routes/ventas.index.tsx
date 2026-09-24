@@ -1,8 +1,13 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { Download, FileSpreadsheet, Plus, Receipt } from "lucide-react";
+import { Download, FileSpreadsheet, MessageCircle, Plus, Receipt } from "lucide-react";
 import { toast } from "sonner";
-import { exportSalesToExcel, filterSalesByDate, printReceipts } from "@/lib/salesExport";
+import {
+  exportSalesToExcel,
+  filterSalesByDate,
+  printReceipts,
+  shareSaleReceiptViaWhatsApp,
+} from "@/lib/salesExport";
 import { AppShell } from "@/components/layout/AppShell";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { FallbackNotice } from "@/components/layout/FallbackNotice";
@@ -33,6 +38,7 @@ import { useDemoSession } from "@/hooks/useDemoSession";
 import { usePaymentMethods } from "@/hooks/usePaymentMethods";
 import { useSales } from "@/hooks/useSales";
 import { fetchProfileNames } from "@/services/appData";
+import { useCompanyCatalog } from "@/hooks/useCompanyCatalog";
 
 export const Route = createFileRoute("/ventas/")({ component: VentasPage });
 
@@ -41,6 +47,7 @@ function VentasPage() {
   const { activeMethods } = usePaymentMethods(settings.countryCode);
   const { currentLocationId } = useCurrentLocation();
   const { session } = useDemoSession();
+  const { customers } = useCompanyCatalog();
   const { sales, error, source, isLoading } = useSales(
     currentLocationId === ALL_LOCATIONS ? undefined : (currentLocationId ?? undefined),
   );
@@ -84,6 +91,16 @@ function VentasPage() {
     } catch {
       toast.error("No se pudo generar el Excel.");
     }
+  };
+
+  const phoneFor = (sale: (typeof sales)[number]) =>
+    customers.find((c) => c.id === sale.customerId)?.phone || null;
+
+  const handleShareWhatsApp = (sale: (typeof sales)[number]) => {
+    const phone = phoneFor(sale);
+    if (!phone) return;
+    const ok = shareSaleReceiptViaWhatsApp(sale, phone, settings.countryCode, exportSettings, formatMoney);
+    if (!ok) toast.error("El teléfono del cliente no es válido para WhatsApp.");
   };
 
   return (
@@ -183,7 +200,14 @@ function VentasPage() {
                 {!isLoading &&
                   filtered.map((sale) => (
                     <TableRow key={sale.databaseId ?? sale.id}>
-                      <TableCell className="font-mono">{sale.id}</TableCell>
+                      <TableCell className="font-mono">
+                        {sale.id}
+                        {sale.orderNumber && (
+                          <span className="block font-sans text-xs font-normal text-muted-foreground">
+                            Pedido {sale.orderNumber}
+                          </span>
+                        )}
+                      </TableCell>
                       <TableCell>{sale.date}</TableCell>
                       <TableCell>
                         <Badge variant="soft">{sale.type}</Badge>
@@ -210,6 +234,20 @@ function VentasPage() {
                             onClick={() => printReceipts([sale], exportSettings, formatMoney)}
                           >
                             <Download className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Enviar recibo ${sale.id} por WhatsApp`}
+                            title={
+                              phoneFor(sale)
+                                ? "Enviar recibo por WhatsApp"
+                                : "El cliente no tiene teléfono registrado"
+                            }
+                            disabled={!phoneFor(sale)}
+                            onClick={() => handleShareWhatsApp(sale)}
+                          >
+                            <MessageCircle className="h-4 w-4" />
                           </Button>
                         </div>
                       </TableCell>

@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { ArrowDownCircle, ArrowUpCircle, CheckCircle2, Circle, Landmark, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/layout/AppShell";
@@ -35,8 +35,10 @@ import {
 import { useBusinessSettings } from "@/hooks/useBusinessSettings";
 import { useCurrentLocation } from "@/hooks/useCurrentLocation";
 import { useDemoSession } from "@/hooks/useDemoSession";
+import { useExchangeRate } from "@/hooks/useExchangeRate";
 import { usePaymentMethods } from "@/hooks/usePaymentMethods";
 import { blockDemoAction } from "@/lib/demoMode";
+import { convertToSecondaryAmount, formatSecondaryAmount } from "@/lib/exchangeRate";
 import {
   createBankAccount,
   createBankMovement,
@@ -68,6 +70,8 @@ const KIND_LABELS: Record<BankAccountKind, string> = {
 function Bancos() {
   const { formatMoney, settings } = useBusinessSettings();
   const { isDemo, session } = useDemoSession();
+  const exchangeRate = useExchangeRate();
+  const showSecondary = settings.countryCode === "VE" && exchangeRate.rate != null;
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -301,6 +305,8 @@ function Bancos() {
         amount,
         concept: mConcept,
         reference: mReference,
+        exchangeRate: settings.countryCode === "VE" ? exchangeRate.rate : null,
+        exchangeRateCurrency: settings.countryCode === "VE" ? exchangeRate.currencyLabel : null,
       });
       toast.success("Movimiento registrado.");
       setMovDialog(false);
@@ -379,10 +385,12 @@ function Bancos() {
       {accounts.length > 0 && (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {accounts.map((account) => (
+            <Fragment key={account.id}>
             <Card
-              key={account.id}
               className={`cursor-pointer transition ${selectedId === account.id ? "ring-2 ring-primary" : ""}`}
-              onClick={() => setSelectedId(account.id)}
+              onClick={() =>
+                setSelectedId((current) => (current === account.id ? null : account.id))
+              }
             >
               <CardContent className="space-y-2 p-4">
                 <div className="flex items-start justify-between gap-2">
@@ -401,6 +409,20 @@ function Bancos() {
                     {account.currency}
                   </span>
                 </p>
+                {showSecondary &&
+                  (() => {
+                    const secondary = convertToSecondaryAmount(
+                      account.balance,
+                      account.currency,
+                      exchangeRate.rate as number,
+                      exchangeRate.currencyLabel,
+                    );
+                    return secondary ? (
+                      <p className="text-xs text-muted-foreground">
+                        {formatSecondaryAmount(secondary)}
+                      </p>
+                    ) : null;
+                  })()}
                 <div className="flex justify-end gap-1">
                   <Button
                     size="sm"
@@ -426,117 +448,136 @@ function Bancos() {
                 </div>
               </CardContent>
             </Card>
+
+            {selectedId === account.id && (
+              <Card className="col-span-full">
+                <CardContent className="p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold">{account.name} — movimientos</p>
+                      {pendingCount > 0 && (
+                        <p className="text-xs text-muted-foreground">
+                          {pendingCount} movimiento{pendingCount === 1 ? "" : "s"} sin conciliar.
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <Button variant="outline" onClick={() => openNewMovement("in")}>
+                        <ArrowDownCircle className="mr-1 h-4 w-4 text-green-600" /> Depósito
+                      </Button>
+                      <Button variant="outline" onClick={() => openNewMovement("out")}>
+                        <ArrowUpCircle className="mr-1 h-4 w-4 text-destructive" /> Retiro
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Fecha</TableHead>
+                          <TableHead>Concepto</TableHead>
+                          <TableHead>Referencia</TableHead>
+                          <TableHead>Registrado por</TableHead>
+                          <TableHead className="text-right">Monto</TableHead>
+                          <TableHead className="text-center">Conciliado</TableHead>
+                          <TableHead></TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {movLoading && (
+                          <TableRow>
+                            <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                              Cargando movimientos...
+                            </TableCell>
+                          </TableRow>
+                        )}
+                        {!movLoading && movements.length === 0 && (
+                          <TableRow>
+                            <TableCell colSpan={7}>
+                              <EmptyState
+                                emoji="📄"
+                                title="Sin movimientos"
+                                description="Aún no hay movimientos registrados en esta cuenta."
+                              />
+                            </TableCell>
+                          </TableRow>
+                        )}
+                        {!movLoading &&
+                          movements.map((movement) => (
+                            <TableRow key={movement.id}>
+                              <TableCell className="text-xs text-muted-foreground">
+                                {new Date(movement.createdAt).toLocaleDateString(settings.locale)}
+                              </TableCell>
+                              <TableCell>{movement.concept}</TableCell>
+                              <TableCell className="text-muted-foreground">
+                                {movement.reference || "—"}
+                              </TableCell>
+                              <TableCell className="text-muted-foreground">
+                                {nameOf(movement.createdBy)}
+                              </TableCell>
+                              <TableCell
+                                className={`text-right font-medium tabular-nums ${
+                                  movement.direction === "in" ? "text-green-600" : "text-destructive"
+                                }`}
+                              >
+                                {movement.direction === "in" ? "+" : "-"}
+                                {formatMoney(movement.amount)}
+                                {movement.exchangeRate != null &&
+                                  (() => {
+                                    const secondary = convertToSecondaryAmount(
+                                      movement.amount,
+                                      account.currency,
+                                      movement.exchangeRate as number,
+                                      movement.exchangeRateCurrency ?? "Bs",
+                                    );
+                                    return secondary ? (
+                                      <span className="block text-xs font-normal text-muted-foreground">
+                                        {formatSecondaryAmount(secondary)}
+                                      </span>
+                                    ) : null;
+                                  })()}
+                              </TableCell>
+                              <TableCell className="text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => void toggleReconciled(movement)}
+                                  className="inline-flex items-center justify-center"
+                                  title={
+                                    movement.reconciled
+                                      ? "Marcar como pendiente"
+                                      : "Marcar como conciliado"
+                                  }
+                                >
+                                  {movement.reconciled ? (
+                                    <CheckCircle2 className="h-5 w-5 text-green-600" />
+                                  ) : (
+                                    <Circle className="h-5 w-5 text-muted-foreground" />
+                                  )}
+                                </button>
+                              </TableCell>
+                              <TableCell>
+                                {!movement.saleId && !movement.purchaseId && (
+                                  <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                    onClick={() => void handleDeleteMovement(movement)}
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </Button>
+                                )}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+          </Fragment>
           ))}
         </div>
-      )}
-
-      {selectedAccount && (
-        <Card className="mt-4">
-          <CardContent className="p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="font-semibold">{selectedAccount.name} — movimientos</p>
-                {pendingCount > 0 && (
-                  <p className="text-xs text-muted-foreground">
-                    {pendingCount} movimiento{pendingCount === 1 ? "" : "s"} sin conciliar.
-                  </p>
-                )}
-              </div>
-              <div className="flex gap-2">
-                <Button variant="outline" onClick={() => openNewMovement("in")}>
-                  <ArrowDownCircle className="mr-1 h-4 w-4 text-green-600" /> Depósito
-                </Button>
-                <Button variant="outline" onClick={() => openNewMovement("out")}>
-                  <ArrowUpCircle className="mr-1 h-4 w-4 text-destructive" /> Retiro
-                </Button>
-              </div>
-            </div>
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Fecha</TableHead>
-                    <TableHead>Concepto</TableHead>
-                    <TableHead>Referencia</TableHead>
-                    <TableHead>Registrado por</TableHead>
-                    <TableHead className="text-right">Monto</TableHead>
-                    <TableHead className="text-center">Conciliado</TableHead>
-                    <TableHead></TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {movLoading && (
-                    <TableRow>
-                      <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
-                        Cargando movimientos...
-                      </TableCell>
-                    </TableRow>
-                  )}
-                  {!movLoading && movements.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={7}>
-                        <EmptyState
-                          emoji="📄"
-                          title="Sin movimientos"
-                          description="Aún no hay movimientos registrados en esta cuenta."
-                        />
-                      </TableCell>
-                    </TableRow>
-                  )}
-                  {!movLoading &&
-                    movements.map((movement) => (
-                      <TableRow key={movement.id}>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {new Date(movement.createdAt).toLocaleDateString(settings.locale)}
-                        </TableCell>
-                        <TableCell>{movement.concept}</TableCell>
-                        <TableCell className="text-muted-foreground">
-                          {movement.reference || "—"}
-                        </TableCell>
-                        <TableCell className="text-muted-foreground">
-                          {nameOf(movement.createdBy)}
-                        </TableCell>
-                        <TableCell
-                          className={`text-right font-medium tabular-nums ${
-                            movement.direction === "in" ? "text-green-600" : "text-destructive"
-                          }`}
-                        >
-                          {movement.direction === "in" ? "+" : "-"}
-                          {formatMoney(movement.amount)}
-                        </TableCell>
-                        <TableCell className="text-center">
-                          <button
-                            type="button"
-                            onClick={() => void toggleReconciled(movement)}
-                            className="inline-flex items-center justify-center"
-                            title={movement.reconciled ? "Marcar como pendiente" : "Marcar como conciliado"}
-                          >
-                            {movement.reconciled ? (
-                              <CheckCircle2 className="h-5 w-5 text-green-600" />
-                            ) : (
-                              <Circle className="h-5 w-5 text-muted-foreground" />
-                            )}
-                          </button>
-                        </TableCell>
-                        <TableCell>
-                          {!movement.saleId && !movement.purchaseId && (
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                              onClick={() => void handleDeleteMovement(movement)}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                </TableBody>
-              </Table>
-            </div>
-          </CardContent>
-        </Card>
       )}
 
       {accounts.length > 0 && activeLocations.length > 0 && (
@@ -546,7 +587,8 @@ function Bancos() {
               <div>
                 <p className="font-semibold">Cuentas por forma de pago</p>
                 <p className="text-xs text-muted-foreground">
-                  Al cobrar en el POS, la venta se acredita sola a la cuenta que asignes aquí.
+                  Al cobrar en el POS, o al completar y facturar un Pedido, la venta se acredita
+                  sola a la cuenta que asignes aquí.
                 </p>
               </div>
               {activeLocations.length > 1 && (

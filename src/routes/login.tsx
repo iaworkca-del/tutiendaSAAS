@@ -46,6 +46,10 @@ const demoOptions = [
 
 type DemoRole = (typeof demoOptions)[number]["role"];
 
+const SUPPORT_WHATSAPP_URL = `https://wa.me/584148960164?text=${encodeURIComponent(
+  "Hola Tu Tienda, Necesito Soporte Tecnico!!",
+)}`;
+
 function LoginPage() {
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
@@ -230,6 +234,18 @@ function LoginPage() {
           </div>
         </div>
       </div>
+      <a
+        href={SUPPORT_WHATSAPP_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Chatear por WhatsApp"
+        className="fixed bottom-5 right-5 z-50 grid h-14 w-14 place-items-center rounded-full bg-[#25D366] text-white shadow-lg shadow-emerald-950/30 transition-transform hover:scale-105"
+      >
+        <span className="absolute inset-0 animate-ping rounded-full bg-[#25D366] opacity-60" />
+        <svg viewBox="0 0 24 24" fill="currentColor" className="relative h-7 w-7">
+          <path d="M17.6 6.32A8.86 8.86 0 0 0 12.05 4C7.1 4 3.1 8 3.1 12.95c0 1.63.43 3.22 1.24 4.62L3 21l3.53-1.32a8.9 8.9 0 0 0 4.5 1.22h.01c4.95 0 8.96-4 8.96-8.95a8.86 8.86 0 0 0-2.4-6.33Zm-5.55 13.77h-.01a7.4 7.4 0 0 1-3.78-1.04l-.27-.16-2.8 1.05.75-2.73-.18-.28a7.38 7.38 0 0 1-1.14-3.98c0-4.1 3.34-7.43 7.44-7.43a7.4 7.4 0 0 1 5.26 2.18 7.36 7.36 0 0 1 2.17 5.26c0 4.1-3.34 7.43-7.44 7.43Zm4.08-5.56c-.22-.11-1.32-.65-1.53-.73-.2-.08-.35-.11-.5.11-.15.22-.58.73-.71.88-.13.15-.26.16-.48.05-.22-.11-.94-.35-1.79-1.1-.66-.6-1.11-1.33-1.24-1.55-.13-.22-.01-.34.1-.45.1-.1.22-.26.33-.4.11-.13.15-.22.22-.37.07-.15.04-.28-.02-.4-.07-.11-.5-1.2-.68-1.65-.18-.43-.36-.37-.5-.38h-.43c-.15 0-.4.06-.6.28-.2.22-.79.77-.79 1.87s.81 2.16.92 2.31c.11.15 1.6 2.45 3.89 3.43.54.24.97.38 1.3.48.55.17 1.04.15 1.44.09.44-.06 1.32-.54 1.5-1.06.19-.52.19-.96.13-1.06-.05-.1-.2-.16-.42-.27Z" />
+        </svg>
+      </a>
       <Dialog
         open={Boolean(demoDialogRole)}
         onOpenChange={(open) => {

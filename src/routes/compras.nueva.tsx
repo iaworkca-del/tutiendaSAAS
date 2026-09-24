@@ -39,6 +39,7 @@ import { useBusinessSettings } from "@/hooks/useBusinessSettings";
 import { useCompanyCatalog } from "@/hooks/useCompanyCatalog";
 import { useCurrentLocation } from "@/hooks/useCurrentLocation";
 import { useDemoSession } from "@/hooks/useDemoSession";
+import { useExchangeRate } from "@/hooks/useExchangeRate";
 import { ALL_LOCATIONS } from "@/lib/currentLocation";
 import { blockDemoAction } from "@/lib/demoMode";
 import { variantLabel } from "@/components/productos/VariantEditor";
@@ -107,9 +108,10 @@ interface Row {
 
 function NuevaCompra() {
   const navigate = useNavigate();
-  const { formatMoney } = useBusinessSettings();
+  const { formatMoney, settings } = useBusinessSettings();
   const { products, suppliers, isLoading } = useCompanyCatalog();
   const { isDemo, session } = useDemoSession();
+  const exchangeRate = useExchangeRate();
   const [supplierId, setSupplierId] = useState<string>(NO_SUPPLIER);
   const [document, setDocument] = useState("");
   const [date, setDate] = useState("");
@@ -326,6 +328,8 @@ function NuevaCompra() {
             amount: total,
             concept: `Compra ${document || purchaseId}`,
             purchaseId,
+            exchangeRate: settings.countryCode === "VE" ? exchangeRate.rate : null,
+            exchangeRateCurrency: settings.countryCode === "VE" ? exchangeRate.currencyLabel : null,
           });
         } catch (bankError) {
           toast.error(

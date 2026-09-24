@@ -9,7 +9,12 @@ import { LogoUploader } from "@/components/settings/LogoUploader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useDemoSession } from "@/hooks/useDemoSession";
 import { blockDemoAction } from "@/lib/demoMode";
-import { fetchPlatformBranding, updatePlatformLogo, getErrorMessage } from "@/services/appData";
+import {
+  fetchPlatformBranding,
+  updatePlatformLogo,
+  uploadPlatformLogo,
+  getErrorMessage,
+} from "@/services/appData";
 
 export const Route = createFileRoute("/admin/perfil")({ component: AdminPerfil });
 
@@ -57,6 +62,7 @@ function AdminPerfil() {
             disabled={isDemo}
             fallback={<Store className="h-7 w-7 text-muted-foreground" />}
             hint="Logo del SaaS. Aparece en el panel de plataforma."
+            upload={(_file, dataUrl) => uploadPlatformLogo(dataUrl)}
           />
         </CardContent>
       </Card>

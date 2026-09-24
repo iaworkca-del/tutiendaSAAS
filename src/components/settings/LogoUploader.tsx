@@ -13,6 +13,12 @@ interface LogoUploaderProps {
   /** px size of the stored square image. */
   size?: number;
   hint?: string;
+  /**
+   * Optional: if provided, the resized photo is persisted via this function
+   * (e.g. uploaded to Supabase Storage) and onChange receives the resulting
+   * URL instead of the raw base64 data URI. Without it, behaves as before.
+   */
+  upload?: (file: File, dataUrl: string) => Promise<string>;
 }
 
 // Resize + center-crop an image file to a small square and return a data URL.
@@ -48,9 +54,11 @@ export function LogoUploader({
   fallback,
   size = 256,
   hint = "PNG o JPG, se recorta en cuadrado.",
+  upload,
 }: LogoUploaderProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
 
   const handleFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -66,11 +74,18 @@ export function LogoUploader({
     }
     setBusy(true);
     try {
-      onChange(await resizeToDataUrl(file, size));
+      const dataUrl = await resizeToDataUrl(file, size);
+      if (upload) {
+        setUploading(true);
+        onChange(await upload(file, dataUrl));
+      } else {
+        onChange(dataUrl);
+      }
     } catch (error) {
       toast.error(getErrorMessage(error, "No se pudo procesar la imagen."));
     } finally {
       setBusy(false);
+      setUploading(false);
     }
   };
 
@@ -97,7 +112,7 @@ export function LogoUploader({
             onClick={() => inputRef.current?.click()}
           >
             <Upload className="mr-1 h-4 w-4" />
-            {busy ? "Procesando..." : value ? "Cambiar foto" : "Subir foto"}
+            {uploading ? "Subiendo..." : busy ? "Procesando..." : value ? "Cambiar foto" : "Subir foto"}
           </Button>
           {value && (
             <Button

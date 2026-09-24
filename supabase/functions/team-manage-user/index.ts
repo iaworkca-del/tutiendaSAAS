@@ -179,6 +179,11 @@ Deno.serve(async (req) => {
         return json({ error: "La contraseña debe tener al menos 6 caracteres." }, 400);
       const { error: pwErr } = await admin.auth.admin.updateUserById(target_user_id, { password });
       if (pwErr) return json({ error: pwErr.message }, 400);
+      // Cierra cualquier sesión que ese usuario tenga abierta con la clave
+      // vieja — si no, su navegador sigue "adentro" con un token válido hasta
+      // que expire solo, lo que puede causar errores confusos (ej. "No
+      // autenticado" en llamadas que dependen de datos frescos del perfil).
+      await admin.rpc("admin_revoke_user_sessions", { p_user_id: target_user_id });
     }
     return json({ ok: true }, 200);
   } catch (e: any) {

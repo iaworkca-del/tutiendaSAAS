@@ -1,0 +1,6 @@
+{
+  // Fija el nombre del worker de producción. Sin esto, Nitro genera el nombre
+  // a partir del remoto de git (ahora que el repo existe), lo que crearía un
+  // worker nuevo en vez de actualizar el real "www" (tutienda-app.workers.dev).
+  "name": "www"
+}

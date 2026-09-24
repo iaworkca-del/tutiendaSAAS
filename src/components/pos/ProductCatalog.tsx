@@ -121,8 +121,8 @@ export function ProductCatalog({
 
         {!isLoading &&
           products.map((product) => {
-            const outOfStock = product.stock === 0;
-            const lowStock = product.stock > 0 && product.stock < 10;
+            const outOfStock = !product.isService && product.stock === 0;
+            const lowStock = !product.isService && product.stock > 0 && product.stock < 10;
             const image = getProductImage(product);
             const visual = getProductVisual(product);
 
@@ -207,7 +207,7 @@ export function ProductCatalog({
                       </span>
                     )}
                   </span>
-                  {!outOfStock && !lowStock && (
+                  {!product.isService && !outOfStock && !lowStock && (
                     <Badge variant="soft" className="px-2 py-0 text-[10px]">
                       {product.stock} {product.unit}
                     </Badge>

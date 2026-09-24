@@ -204,17 +204,21 @@ function ProductosPage() {
                           {formatMoney(product.price)}
                         </TableCell>
                         <TableCell>
-                          <Badge
-                            variant={
-                              product.stock === 0
-                                ? "destructive"
-                                : product.stock < 10
-                                  ? "warm"
-                                  : "success"
-                            }
-                          >
-                            {product.stock} {product.unit}
-                          </Badge>
+                          {product.isService ? (
+                            <Badge variant="soft">Servicio</Badge>
+                          ) : (
+                            <Badge
+                              variant={
+                                product.stock === 0
+                                  ? "destructive"
+                                  : product.stock < 10
+                                    ? "warm"
+                                    : "success"
+                              }
+                            >
+                              {product.stock} {product.unit}
+                            </Badge>
+                          )}
                         </TableCell>
                         <TableCell className="text-right">
                           {canManage ? (

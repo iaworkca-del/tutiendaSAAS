@@ -1,4 +1,5 @@
 import { getSession } from "@/lib/demoAuth";
+import { fetchExchangeRateSettings, saveExchangeRateSettings } from "@/services/appData";
 
 // Tasa de cambio de referencia para tiendas en Venezuela: BCV (dólar oficial),
 // BCV Euro, o una tasa manual que el propio dueño de la tienda decide usar
@@ -111,12 +112,44 @@ function writeSettings(settings: ExchangeRateSettings) {
   emitSettingsChange();
 }
 
+// Si cambias la fuente y el valor manual seguidos, cada uno agendaba su
+// propio guardado al servidor; agrupados evita que una respuesta lenta pise
+// el cambio más reciente con una versión vieja (mismo bug que tuvimos con
+// los métodos de pago).
+const pushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function schedulePushToServer() {
+  const companyId = getSession()?.companyId;
+  if (!companyId) return;
+  const existing = pushTimers.get(companyId);
+  if (existing) clearTimeout(existing);
+  pushTimers.set(
+    companyId,
+    setTimeout(() => {
+      pushTimers.delete(companyId);
+      void saveExchangeRateSettings(companyId, getExchangeRateSettings()).catch((error) => {
+        console.warn("[exchangeRate] No se pudo sincronizar con el servidor.", error);
+      });
+    }, 600),
+  );
+}
+
+// Trae la tasa configurada en la empresa y la mezcla en este dispositivo — se
+// llama una vez por sesión desde useExchangeRate (ver ese hook).
+export async function pullExchangeRateSettingsFromServer(companyId: string): Promise<void> {
+  const remote = await fetchExchangeRateSettings(companyId);
+  if (!remote || typeof remote !== "object") return;
+  writeSettings(normalizeSettings(remote as Partial<ExchangeRateSettings>));
+}
+
 export function setExchangeRateSource(source: ExchangeRateSource) {
   writeSettings(normalizeSettings({ ...getExchangeRateSettings(), source }));
+  schedulePushToServer();
 }
 
 export function setManualExchangeRate(rate: number) {
   writeSettings(normalizeSettings({ ...getExchangeRateSettings(), manualRate: rate }));
+  schedulePushToServer();
 }
 
 export function subscribeExchangeRateSettings(listener: () => void) {
@@ -159,6 +192,12 @@ function writeCache(source: Exclude<ExchangeRateSource, "manual">, data: CachedR
   localStorage.setItem(`${CACHE_KEY_PREFIX}:${source}`, JSON.stringify(data));
 }
 
+// Varias pantallas (POS, carrito, catálogo, pedidos, bancos, configuración)
+// usan useExchangeRate() a la vez en una misma página: sin esto, cada una
+// dispararía su propia petición a la API externa en paralelo apenas el caché
+// vence. Este mapa hace que todas compartan la MISMA solicitud en vuelo.
+const inFlightRequests = new Map<string, Promise<FetchedRate>>();
+
 // Consulta la tasa oficial BCV (USD o EUR) desde una API pública, con caché de
 // unas horas para no golpear el servicio en cada carga de pantalla.
 export async function fetchOfficialRate(
@@ -167,17 +206,29 @@ export async function fetchOfficialRate(
   const cached = readCache(source);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) return cached;
 
-  const response = await fetch(RATE_ENDPOINTS[source]);
-  if (!response.ok) throw new Error("No se pudo consultar la tasa BCV.");
-  const json = (await response.json()) as { promedio?: number; fechaActualizacion?: string };
-  const rate = Number(json.promedio);
-  if (!Number.isFinite(rate) || rate <= 0) throw new Error("La tasa BCV recibida no es válida.");
+  const inFlight = inFlightRequests.get(source);
+  if (inFlight) return inFlight;
 
-  const data: CachedRate = {
-    rate,
-    updatedAt: json.fechaActualizacion ?? new Date().toISOString(),
-    fetchedAt: Date.now(),
-  };
-  writeCache(source, data);
-  return data;
+  const request = (async () => {
+    const response = await fetch(RATE_ENDPOINTS[source]);
+    if (!response.ok) throw new Error("No se pudo consultar la tasa BCV.");
+    const json = (await response.json()) as { promedio?: number; fechaActualizacion?: string };
+    const rate = Number(json.promedio);
+    if (!Number.isFinite(rate) || rate <= 0) throw new Error("La tasa BCV recibida no es válida.");
+
+    const data: CachedRate = {
+      rate,
+      updatedAt: json.fechaActualizacion ?? new Date().toISOString(),
+      fetchedAt: Date.now(),
+    };
+    writeCache(source, data);
+    return data;
+  })();
+
+  inFlightRequests.set(source, request);
+  try {
+    return await request;
+  } finally {
+    inFlightRequests.delete(source);
+  }
 }

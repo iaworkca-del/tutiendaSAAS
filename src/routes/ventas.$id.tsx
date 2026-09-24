@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Printer } from "lucide-react";
+import { MessageCircle, Printer } from "lucide-react";
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { DemoGuardedButton } from "@/components/demo/DemoGuardedButton";
 import { AppShell } from "@/components/layout/AppShell";
 import { FallbackNotice } from "@/components/layout/FallbackNotice";
@@ -8,9 +9,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { useBusinessSettings } from "@/hooks/useBusinessSettings";
+import { useCompanyCatalog } from "@/hooks/useCompanyCatalog";
 import { useDemoSession } from "@/hooks/useDemoSession";
 import { useSales } from "@/hooks/useSales";
 import { convertToSecondaryAmount, formatSecondaryAmount } from "@/lib/exchangeRate";
+import { shareSaleReceiptViaWhatsApp } from "@/lib/salesExport";
 import { fetchProfileNames } from "@/services/appData";
 
 export const Route = createFileRoute("/ventas/$id")({ component: VentaDetail });
@@ -19,9 +22,30 @@ function VentaDetail() {
   const { id } = Route.useParams();
   const { formatMoney, settings } = useBusinessSettings();
   const { session } = useDemoSession();
+  const { customers } = useCompanyCatalog();
   const { findSale, isLoading, error, source } = useSales();
   const sale = findSale(id);
   const [profileNames, setProfileNames] = useState<Record<string, string>>({});
+  const customerPhone = sale ? customers.find((c) => c.id === sale.customerId)?.phone || null : null;
+
+  const handleShareWhatsApp = () => {
+    if (!sale || !customerPhone) return;
+    const ok = shareSaleReceiptViaWhatsApp(
+      sale,
+      customerPhone,
+      settings.countryCode,
+      {
+        businessName: settings.businessName,
+        fiscalIdLabel: settings.fiscalIdLabel,
+        sampleFiscalId: settings.sampleFiscalId,
+        taxName: settings.taxName,
+        currencyCode: settings.currencyCode,
+        logoUrl: settings.logoUrl,
+      },
+      formatMoney,
+    );
+    if (!ok) toast.error("El teléfono del cliente no es válido para WhatsApp.");
+  };
 
   useEffect(() => {
     if (!session?.companyId) return;
@@ -102,6 +126,12 @@ function VentaDetail() {
                       <span className="font-medium text-foreground">{sale.paymentReference}</span>
                     </div>
                   )}
+                  {sale.orderNumber && (
+                    <div className="mt-1 flex justify-between">
+                      <span className="text-muted-foreground">Pedido</span>
+                      <span className="font-medium text-foreground">{sale.orderNumber}</span>
+                    </div>
+                  )}
                   {sale.sellerId && (
                     <div className="mt-1 flex justify-between">
                       <span className="text-muted-foreground">Vendedor</span>
@@ -173,11 +203,20 @@ function VentaDetail() {
                 </Button>
               </Link>
               <DemoGuardedButton
-                variant="brand"
+                variant="outline"
                 className="flex-1"
                 onAllowedClick={() => window.print()}
               >
                 <Printer className="mr-1 h-4 w-4" /> Imprimir
+              </DemoGuardedButton>
+              <DemoGuardedButton
+                variant="brand"
+                className="flex-1"
+                disabled={!customerPhone}
+                title={customerPhone ? undefined : "El cliente no tiene teléfono registrado"}
+                onAllowedClick={handleShareWhatsApp}
+              >
+                <MessageCircle className="mr-1 h-4 w-4" /> WhatsApp
               </DemoGuardedButton>
             </div>
           </>

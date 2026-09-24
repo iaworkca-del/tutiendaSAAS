@@ -30,6 +30,7 @@ import {
   fetchUnits,
   syncProductVariants,
   updateProduct,
+  uploadProductPhoto,
   getErrorMessage,
   type Location,
   type Unit,
@@ -93,15 +94,20 @@ export function ProductFormSheet({
   const [supplierId, setSupplierId] = useState(NONE_SUPPLIER);
   const [cost, setCost] = useState("");
   const [price, setPrice] = useState("");
+  const [wholesalePrice, setWholesalePrice] = useState("");
+  const [wholesaleMinQty, setWholesaleMinQty] = useState("");
   const [marginText, setMarginText] = useState("");
   const [marginEditing, setMarginEditing] = useState(false);
   const [unit, setUnit] = useState("");
   const [unitMode, setUnitMode] = useState<"select" | "custom">("select");
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [priceIncludesTax, setPriceIncludesTax] = useState(true);
+  // Servicio: sin stock/sucursal/unidad/variantes, se vende siempre.
+  const [isService, setIsService] = useState(false);
   const barcodeRef = useRef<HTMLInputElement>(null);
   // Stock por punto de venta (multi-local).
   const [locations, setLocations] = useState<Location[]>([]);
+  const [locationsListLoading, setLocationsListLoading] = useState(true);
   const [locStock, setLocStock] = useState<Record<string, { checked: boolean; stock: string }>>({});
   const [locStockLoading, setLocStockLoading] = useState(false);
   // Variantes (talla, color…): solo para perfiles que las usan (ej. Ropa).
@@ -113,9 +119,11 @@ export function ProductFormSheet({
 
   useEffect(() => {
     if (!session?.companyId) return;
+    setLocationsListLoading(true);
     void fetchLocations(session.companyId, true)
       .then(setLocations)
-      .catch(() => setLocations([]));
+      .catch(() => setLocations([]))
+      .finally(() => setLocationsListLoading(false));
     void fetchUnits(session.companyId)
       .then(setUnits)
       .catch(() => setUnits([]));
@@ -160,10 +168,13 @@ export function ProductFormSheet({
     setSupplierId(defaultSupplierId ?? NONE_SUPPLIER);
     setCost("");
     setPrice("");
+    setWholesalePrice("");
+    setWholesaleMinQty("");
     setUnit(units.find((u) => u.name === "Unidad")?.name ?? units[0]?.name ?? "");
     setUnitMode("select");
     setImageUrl(null);
     setPriceIncludesTax(true);
+    setIsService(false);
     initLocStock(null);
     setHasVariants(false);
     setAttrDefs([]);
@@ -180,21 +191,27 @@ export function ProductFormSheet({
       setSupplierId(product.supplierId ?? NONE_SUPPLIER);
       setCost(String(product.cost));
       setPrice(String(product.price));
+      setWholesalePrice(product.wholesalePrice != null ? String(product.wholesalePrice) : "");
+      setWholesaleMinQty(product.wholesaleMinQty != null ? String(product.wholesaleMinQty) : "");
       setUnit(product.unit);
       setUnitMode(units.some((u) => u.name === product.unit) ? "select" : "custom");
       setImageUrl(product.image ?? null);
       setPriceIncludesTax(product.priceIncludesTax ?? true);
-      // Carga el stock por local que ya tiene el producto.
+      setIsService(product.isService ?? false);
+      // Carga el stock por local que ya tiene el producto (no aplica a servicios).
+      setHasVariants(product.hasVariants ?? false);
+      setAttrDefs([]);
+      setVariants([]);
+      if (product.isService) {
+        initLocStock(null);
+        return;
+      }
       setLocStockLoading(true);
       initLocStock(null);
       void fetchProductLocations(product.id)
         .then((rows) => initLocStock(new Map(rows.map((row) => [row.locationId, row.stock]))))
         .catch(() => toast.error("No se pudo cargar el stock por sucursal."))
         .finally(() => setLocStockLoading(false));
-      // Variantes existentes del producto.
-      setHasVariants(product.hasVariants ?? false);
-      setAttrDefs([]);
-      setVariants([]);
       if (product.hasVariants) {
         void fetchProductVariants(product.id)
           .then(async (vs) => {
@@ -250,16 +267,20 @@ export function ProductFormSheet({
       return;
     }
     if (!session) return;
+    if (locStockLoading || locationsListLoading) {
+      toast.error("Espera a que termine de cargar el stock por sucursal antes de guardar.");
+      return;
+    }
 
     const locationsInput = locations
       .filter((loc) => locStock[loc.id]?.checked)
       .map((loc) => ({ locationId: loc.id, stock: Number(locStock[loc.id]?.stock) || 0 }));
-    if (!hasVariants && locations.length > 0 && locationsInput.length === 0) {
+    if (!isService && !hasVariants && locations.length > 0 && locationsInput.length === 0) {
       toast.error("Asigna el producto a al menos una sucursal.");
       return;
     }
     const validVariants = variants.filter((v) => Object.keys(v.attributes).length > 0);
-    if (hasVariants && validVariants.length === 0) {
+    if (!isService && hasVariants && validVariants.length === 0) {
       toast.error(
         "Genera al menos una variante (define atributos y pulsa “Generar combinaciones”).",
       );
@@ -271,6 +292,24 @@ export function ProductFormSheet({
     const numCost = Number(cost);
     if (!Number.isFinite(numPrice) || numPrice < 0 || !Number.isFinite(numCost) || numCost < 0) {
       toast.error("El precio y el costo no pueden ser negativos.");
+      return;
+    }
+    const numWholesalePrice = wholesalePrice.trim() ? Number(wholesalePrice) : null;
+    const numWholesaleMinQty = wholesaleMinQty.trim() ? Number(wholesaleMinQty) : null;
+    if (numWholesalePrice != null && (!Number.isFinite(numWholesalePrice) || numWholesalePrice < 0)) {
+      toast.error("El precio mayor no puede ser negativo.");
+      return;
+    }
+    if (numWholesaleMinQty != null && (!Number.isFinite(numWholesaleMinQty) || numWholesaleMinQty <= 0)) {
+      toast.error("La cantidad mínima para mayor debe ser mayor a cero.");
+      return;
+    }
+    if ((numWholesalePrice != null) !== (numWholesaleMinQty != null)) {
+      toast.error("Completa ambos campos de precio mayor, o deja los dos vacíos.");
+      return;
+    }
+    if (numWholesalePrice != null && numWholesalePrice >= numPrice) {
+      toast.error("El precio mayor debe ser menor que el precio normal.");
       return;
     }
     if (
@@ -318,11 +357,15 @@ export function ProductFormSheet({
         supplierId: supplierId === NONE_SUPPLIER ? null : supplierId,
         cost: Number(cost),
         price: Number(price),
+        wholesalePrice: numWholesalePrice,
+        wholesaleMinQty: numWholesaleMinQty,
         stock: 0,
         unit,
         priceIncludesTax,
         imageUrl,
-        locations: hasVariants ? undefined : locations.length > 0 ? locationsInput : undefined,
+        isService,
+        locations:
+          isService || hasVariants ? undefined : locations.length > 0 ? locationsInput : undefined,
       };
 
       let productId = editingId;
@@ -416,6 +459,11 @@ export function ProductFormSheet({
               disabled={isDemo}
               fallback={<Package className="h-7 w-7 text-muted-foreground" />}
               hint="PNG o JPG. Aparece en el catálogo y en el carrito."
+              upload={
+                session?.companyId
+                  ? (_file, dataUrl) => uploadProductPhoto(session.companyId as string, dataUrl)
+                  : undefined
+              }
             />
           </div>
           <div className="space-y-1">
@@ -539,6 +587,35 @@ export function ProductFormSheet({
               <p className="text-xs text-muted-foreground">Lo que le cobras al cliente.</p>
             </div>
           </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <Label>Precio mayor (opcional)</Label>
+              <Input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="Ej. 8.50"
+                value={wholesalePrice}
+                onChange={(event) => setWholesalePrice(event.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label>Cantidad mínima para mayor</Label>
+              <Input
+                type="number"
+                min="1"
+                step="1"
+                placeholder="Ej. 12"
+                value={wholesaleMinQty}
+                onChange={(event) => setWholesaleMinQty(event.target.value)}
+              />
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Si el cliente lleva esta cantidad o más de este producto, el precio de venta cambia
+            automáticamente al precio mayor. Deja ambos campos vacíos si este producto no maneja
+            precio por mayor.
+          </p>
           <div className="space-y-1">
             <Label>Margen de utilidad (%)</Label>
             <Input
@@ -565,122 +642,151 @@ export function ProductFormSheet({
             </div>
             <Switch checked={priceIncludesTax} onCheckedChange={setPriceIncludesTax} />
           </div>
-          <p className="border-t pt-3 text-xs font-bold uppercase tracking-wider text-primary">
-            Inventario
-          </p>
-          <div className="space-y-1">
-            <Select
-              value={unitMode === "custom" ? "__custom__" : unit}
-              onValueChange={(value) => {
-                if (value === "__custom__") {
-                  setUnitMode("custom");
-                  setUnit("");
-                } else {
-                  setUnitMode("select");
-                  setUnit(value);
-                }
+          <div className="flex items-center justify-between rounded-lg border p-3">
+            <div className="pr-3">
+              <Label>Es un servicio (sin stock)</Label>
+              <p className="text-xs text-muted-foreground">
+                Ej. un grabado, una reparación. No maneja cantidad ni sucursal — se vende siempre.
+              </p>
+            </div>
+            <Switch
+              checked={isService}
+              onCheckedChange={(checked) => {
+                setIsService(checked);
+                if (checked) setHasVariants(false);
               }}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="Elige una etiqueta" />
-              </SelectTrigger>
-              <SelectContent>
-                {units.map((option) => (
-                  <SelectItem key={option.id} value={option.name}>
-                    {option.name}
-                  </SelectItem>
-                ))}
-                <SelectItem value="__custom__">+ Crear nueva etiqueta</SelectItem>
-              </SelectContent>
-            </Select>
-            {unitMode === "custom" && (
-              <Input
-                className="mt-2"
-                placeholder="Escribe la medida (ej. Caja, Paquete, Docena)"
-                value={unit}
-                maxLength={16}
-                onChange={(event) => setUnit(event.target.value)}
-              />
-            )}
-          </div>
-
-          {usesVariants && (
-            <div className="flex items-center justify-between rounded-lg border p-3">
-              <div className="pr-3">
-                <Label>Este producto maneja variantes</Label>
-                <p className="text-xs text-muted-foreground">
-                  Talla, color, etc. Cada combinación tiene su propio stock y código.
-                </p>
-              </div>
-              <Switch checked={hasVariants} onCheckedChange={toggleVariants} />
-            </div>
-          )}
-          {hasVariants ? (
-            <VariantEditor
-              attrDefs={attrDefs}
-              onAttrDefsChange={setAttrDefs}
-              variants={variants}
-              onVariantsChange={setVariants}
-              locations={locations}
-              generateBarcode={generateBarcode}
             />
-          ) : (
-            <div className="space-y-2 rounded-lg border p-3">
-              <div>
-                <Label>Stock por sucursal</Label>
-                <p className="text-xs text-muted-foreground">
-                  Marca dónde se vende y cuánto stock hay en cada sucursal.
-                </p>
+          </div>
+          {!isService && (
+            <>
+              <p className="border-t pt-3 text-xs font-bold uppercase tracking-wider text-primary">
+                Inventario
+              </p>
+              <div className="space-y-1">
+                <Select
+                  value={unitMode === "custom" ? "__custom__" : unit}
+                  onValueChange={(value) => {
+                    if (value === "__custom__") {
+                      setUnitMode("custom");
+                      setUnit("");
+                    } else {
+                      setUnitMode("select");
+                      setUnit(value);
+                    }
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Elige una etiqueta" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {units.map((option) => (
+                      <SelectItem key={option.id} value={option.name}>
+                        {option.name}
+                      </SelectItem>
+                    ))}
+                    <SelectItem value="__custom__">+ Crear nueva etiqueta</SelectItem>
+                  </SelectContent>
+                </Select>
+                {unitMode === "custom" && (
+                  <Input
+                    className="mt-2"
+                    placeholder="Escribe la medida (ej. Caja, Paquete, Docena)"
+                    value={unit}
+                    maxLength={16}
+                    onChange={(event) => setUnit(event.target.value)}
+                  />
+                )}
               </div>
-              {locStockLoading ? (
-                <p className="text-sm text-muted-foreground">Cargando…</p>
-              ) : locations.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  Crea una sucursal en Sistema → Sucursales.
-                </p>
-              ) : (
-                locations.map((loc) => {
-                  const row = locStock[loc.id] ?? { checked: false, stock: "" };
-                  return (
-                    <div key={loc.id} className="flex items-center gap-3">
-                      <Switch
-                        checked={row.checked}
-                        onCheckedChange={(checked) =>
-                          setLocStock((current) => ({
-                            ...current,
-                            [loc.id]: { checked, stock: current[loc.id]?.stock ?? "" },
-                          }))
-                        }
-                      />
-                      <span className="w-28 shrink-0 truncate text-sm">{loc.name}</span>
-                      <Input
-                        type="number"
-                        min="0"
-                        step="1"
-                        className="w-24 shrink-0"
-                        placeholder="0"
-                        value={row.stock}
-                        disabled={!row.checked}
-                        onChange={(event) =>
-                          setLocStock((current) => ({
-                            ...current,
-                            [loc.id]: { checked: true, stock: event.target.value },
-                          }))
-                        }
-                      />
-                      <span className="whitespace-nowrap text-xs text-muted-foreground">
-                        {unit}
-                      </span>
-                    </div>
-                  );
-                })
+
+              {usesVariants && (
+                <div className="flex items-center justify-between rounded-lg border p-3">
+                  <div className="pr-3">
+                    <Label>Este producto maneja variantes</Label>
+                    <p className="text-xs text-muted-foreground">
+                      Talla, color, etc. Cada combinación tiene su propio stock y código.
+                    </p>
+                  </div>
+                  <Switch checked={hasVariants} onCheckedChange={toggleVariants} />
+                </div>
               )}
-            </div>
+              {hasVariants ? (
+                <VariantEditor
+                  attrDefs={attrDefs}
+                  onAttrDefsChange={setAttrDefs}
+                  variants={variants}
+                  onVariantsChange={setVariants}
+                  locations={locations}
+                  generateBarcode={generateBarcode}
+                />
+              ) : (
+                <div className="space-y-2 rounded-lg border p-3">
+                  <div>
+                    <Label>Stock por sucursal</Label>
+                    <p className="text-xs text-muted-foreground">
+                      Marca dónde se vende y cuánto stock hay en cada sucursal.
+                    </p>
+                  </div>
+                  {locStockLoading ? (
+                    <p className="text-sm text-muted-foreground">Cargando…</p>
+                  ) : locations.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">
+                      Crea una sucursal en Sistema → Sucursales.
+                    </p>
+                  ) : (
+                    locations.map((loc) => {
+                      const row = locStock[loc.id] ?? { checked: false, stock: "" };
+                      return (
+                        <div key={loc.id} className="flex items-center gap-3">
+                          <Switch
+                            checked={row.checked}
+                            onCheckedChange={(checked) =>
+                              setLocStock((current) => ({
+                                ...current,
+                                [loc.id]: { checked, stock: current[loc.id]?.stock ?? "" },
+                              }))
+                            }
+                          />
+                          <span className="w-28 shrink-0 truncate text-sm">{loc.name}</span>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="1"
+                            className="w-24 shrink-0"
+                            placeholder="0"
+                            value={row.stock}
+                            disabled={!row.checked}
+                            onChange={(event) =>
+                              setLocStock((current) => ({
+                                ...current,
+                                [loc.id]: { checked: true, stock: event.target.value },
+                              }))
+                            }
+                          />
+                          <span className="whitespace-nowrap text-xs text-muted-foreground">
+                            {unit}
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
         <SheetFooter>
-          <Button variant="brand" disabled={isSaving} onClick={handleSave}>
-            {isSaving ? "Guardando..." : editingId ? "Guardar cambios" : "Guardar"}
+          <Button
+            variant="brand"
+            disabled={isSaving || locStockLoading || locationsListLoading}
+            onClick={handleSave}
+          >
+            {isSaving
+              ? "Guardando..."
+              : locStockLoading || locationsListLoading
+                ? "Cargando stock..."
+                : editingId
+                  ? "Guardar cambios"
+                  : "Guardar"}
           </Button>
         </SheetFooter>
       </SheetContent>

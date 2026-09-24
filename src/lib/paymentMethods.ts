@@ -4,6 +4,7 @@ import {
   type PaymentMethodKind,
 } from "@/data/paymentMethods";
 import { getSession } from "@/lib/demoAuth";
+import { fetchPaymentMethodSettings, savePaymentMethodSettings } from "@/services/appData";
 
 const PAYMENT_METHOD_SETTINGS_KEY = "tienda_agil_payment_methods";
 const PAYMENT_METHOD_SETTINGS_CHANGED_EVENT = "tienda-agil:payment-methods-changed";
@@ -102,6 +103,65 @@ function updateCountrySettings(
 
   update(countrySettings);
   settings.countries[code] = countrySettings;
+  writeSettings(settings);
+  schedulePushToServer(code);
+}
+
+// Si cambias varios métodos seguidos, cada uno agendaba su propio guardado al
+// servidor; si esas respuestas llegaban en un orden distinto al que salieron,
+// la más lenta podía llegar última y pisar tu cambio más reciente con una
+// versión vieja (se veía como "se desactivan solos"). Por eso se agrupan: solo
+// se guarda una vez, 600ms después del último cambio, y siempre lee el estado
+// MÁS RECIENTE de este dispositivo justo antes de enviarlo (nunca uno viejo).
+const pushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function schedulePushToServer(countryCode: string) {
+  const existing = pushTimers.get(countryCode);
+  if (existing) clearTimeout(existing);
+  pushTimers.set(
+    countryCode,
+    setTimeout(() => {
+      pushTimers.delete(countryCode);
+      void pushCountrySettingsToServer(countryCode);
+    }, 600),
+  );
+}
+
+async function pushCountrySettingsToServer(countryCode: string) {
+  const companyId = getSession()?.companyId;
+  if (!companyId) return;
+  const countrySettings = getCountrySettings(countryCode);
+  try {
+    await savePaymentMethodSettings(companyId, { countryCode, ...countrySettings });
+  } catch (error) {
+    console.warn("[paymentMethods] No se pudo sincronizar con el servidor.", error);
+    if (typeof window !== "undefined") {
+      import("sonner").then(({ toast }) =>
+        toast.error(
+          "Los métodos de pago se guardaron en este dispositivo, pero no se pudieron sincronizar con el servidor. Es posible que se vean distintos en otro dispositivo.",
+        ),
+      );
+    }
+  }
+}
+
+// Trae la configuración guardada en la empresa (si hay) y la mezcla en el
+// almacenamiento local de este dispositivo. Se llama una vez por sesión
+// (ver usePaymentMethods) para que un dispositivo nuevo/con caché vacía vea
+// los mismos métodos activos que los demás.
+export async function pullPaymentMethodSettingsFromServer(companyId: string, countryCode: string) {
+  const remote = await fetchPaymentMethodSettings(companyId);
+  if (!remote || typeof remote !== "object") return;
+  const { countryCode: _ignored, ...countrySettings } = remote as CountryPaymentMethodSettings & {
+    countryCode?: string;
+  };
+  const code = normalizeCountryCode(countryCode);
+  const settings = readSettings();
+  settings.countries[code] = {
+    disabledMethodIds: countrySettings.disabledMethodIds ?? [],
+    customMethods: countrySettings.customMethods ?? [],
+    activeMethodIds: countrySettings.activeMethodIds ?? [],
+  };
   writeSettings(settings);
 }
 
@@ -304,4 +364,5 @@ export function resetPaymentMethodsForCountry(countryCode: string) {
   const settings = readSettings();
   delete settings.countries[code];
   writeSettings(settings);
+  schedulePushToServer(code);
 }

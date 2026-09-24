@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Store } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/layout/AppShell";
@@ -16,6 +16,8 @@ import { useExchangeRate } from "@/hooks/useExchangeRate";
 import { usePaymentMethods } from "@/hooks/usePaymentMethods";
 import { blockDemoAction } from "@/lib/demoMode";
 import { getProductImage } from "@/lib/productVisuals";
+import { loadPosCart, savePosCart } from "@/lib/posCart";
+import { resolveUnitPrice, isWholesaleActive } from "@/lib/pricing";
 import { convertToSecondaryAmount, formatSecondaryAmount } from "@/lib/exchangeRate";
 import { DEFAULT_DOCUMENT_TYPES } from "@/data/markets";
 import {
@@ -42,7 +44,7 @@ type PaymentMethod = Sale["method"];
 function POS() {
   const navigate = useNavigate();
   const { formatMoney, settings } = useBusinessSettings();
-  const { isDemo, session, role } = useDemoSession();
+  const { isDemo, session, role, isReady } = useDemoSession();
   const { products, customers, error, source, isLoading, reload } = useCompanyCatalog();
   const { activeMethods } = usePaymentMethods(settings.countryCode);
   const exchangeRate = useExchangeRate();
@@ -50,6 +52,22 @@ function POS() {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
   const [cart, setCart] = useState<CartItem[]>([]);
+  const cartHydrated = useRef(false);
+
+  // El carrito sobrevive a navegar a otra pantalla, recargar la página o
+  // cerrar la pestaña — solo se vacía al cerrar sesión, quitar los productos
+  // a mano, o completar la venta (ver logout() y checkout() más abajo).
+  useEffect(() => {
+    if (!isReady || cartHydrated.current) return;
+    cartHydrated.current = true;
+    const stored = loadPosCart(session);
+    if (stored.length) setCart(stored);
+  }, [isReady, session]);
+
+  useEffect(() => {
+    if (!cartHydrated.current) return;
+    savePosCart(session, cart);
+  }, [cart, session]);
   const [customer, setCustomer] = useState("");
   const [docType, setDocType] = useState<SaleDocumentType>("");
   const [method, setMethod] = useState<PaymentMethod>("Efectivo");
@@ -197,15 +215,21 @@ function POS() {
   const locatedProducts = useMemo(() => {
     if (!locationStock) return products;
     return products
-      .filter((product) =>
-        product.hasVariants ? variantStockByProduct.has(product.id) : locationStock.has(product.id),
+      .filter(
+        (product) =>
+          product.isService ||
+          (product.hasVariants ? variantStockByProduct.has(product.id) : locationStock.has(product.id)),
       )
-      .map((product) => ({
-        ...product,
-        stock: product.hasVariants
-          ? (variantStockByProduct.get(product.id) ?? 0)
-          : (locationStock.get(product.id) ?? 0),
-      }));
+      .map((product) =>
+        product.isService
+          ? product
+          : {
+              ...product,
+              stock: product.hasVariants
+                ? (variantStockByProduct.get(product.id) ?? 0)
+                : (locationStock.get(product.id) ?? 0),
+            },
+      );
   }, [products, locationStock, variantStockByProduct]);
 
   const productById = useMemo(
@@ -258,16 +282,22 @@ function POS() {
       toast.error("No hay más stock de esta variante.");
       return;
     }
-    const price = variant.priceOverride != null ? variant.priceOverride : product.price;
+    const price = resolveUnitPrice(product, 1, variant.priceOverride);
     setCart((currentCart) => {
       const item = currentCart.find(
         (entry) => entry.productId === product.id && entry.variantId === variant.id,
       );
       if (item) {
         if (item.qty >= stock) return currentCart; // tope de stock (evita sobrepasar)
+        const newQty = item.qty + 1;
         return currentCart.map((entry) =>
           entry.productId === product.id && entry.variantId === variant.id
-            ? { ...entry, qty: entry.qty + 1 }
+            ? {
+                ...entry,
+                qty: newQty,
+                price: resolveUnitPrice(product, newQty, variant.priceOverride),
+                isWholesalePrice: isWholesaleActive(product, newQty, variant.priceOverride),
+              }
             : entry,
         );
       }
@@ -278,6 +308,7 @@ function POS() {
           name: product.name,
           qty: 1,
           price,
+          isWholesalePrice: isWholesaleActive(product, 1, variant.priceOverride),
           priceIncludesTax: product.priceIncludesTax,
           image: getProductImage(product) ?? undefined,
           barcode: variant.barcode ?? product.barcode,
@@ -295,23 +326,31 @@ function POS() {
       openVariantPicker(product);
       return;
     }
-    if (product.stock === 0) {
+    if (!product.isService && product.stock === 0) {
       toast.error("Este producto no tiene stock disponible.");
       return;
     }
 
     const existingItem = cart.find((item) => item.productId === product.id && !item.variantId);
-    if (existingItem && existingItem.qty >= product.stock) {
+    if (!product.isService && existingItem && existingItem.qty >= product.stock) {
       toast.error("No hay más stock disponible para este producto.");
       return;
     }
 
     setCart((currentCart) => {
-      const item = currentCart.find((entry) => entry.productId === product.id);
+      const item = currentCart.find((entry) => entry.productId === product.id && !entry.variantId);
       if (item) {
-        if (item.qty >= product.stock) return currentCart; // tope de stock (evita sobrepasar)
+        if (!product.isService && item.qty >= product.stock) return currentCart; // tope de stock (evita sobrepasar)
+        const newQty = item.qty + 1;
         return currentCart.map((entry) =>
-          entry.productId === product.id ? { ...entry, qty: entry.qty + 1 } : entry,
+          entry.productId === product.id && !entry.variantId
+            ? {
+                ...entry,
+                qty: newQty,
+                price: resolveUnitPrice(product, newQty),
+                isWholesalePrice: isWholesaleActive(product, newQty),
+              }
+            : entry,
         );
       }
       return [
@@ -320,7 +359,8 @@ function POS() {
           productId: product.id,
           name: product.name,
           qty: 1,
-          price: product.price,
+          price: resolveUnitPrice(product, 1),
+          isWholesalePrice: isWholesaleActive(product, 1),
           priceIncludesTax: product.priceIncludesTax,
           image: getProductImage(product) ?? undefined,
           barcode: product.barcode,
@@ -373,23 +413,46 @@ function POS() {
     setCart((currentCart) =>
       currentCart.map((item) => {
         if (lineKey(item) !== lineId) return item;
+        const isService = !item.variantId && productById.get(item.productId)?.isService;
         const stock = item.variantId
           ? (variantStockByVariant.get(item.variantId) ?? item.qty)
           : (productById.get(item.productId)?.stock ?? item.qty);
-        if (item.qty >= stock) {
+        if (!isService && item.qty >= stock) {
           toast.error("No hay más stock disponible.");
           return item;
         }
-        return { ...item, qty: item.qty + 1 };
+        const newQty = item.qty + 1;
+        if (item.variantId) return { ...item, qty: newQty }; // mayoreo no aplica a variantes (alcance v1)
+        const product = productById.get(item.productId);
+        if (!product) return { ...item, qty: newQty };
+        return {
+          ...item,
+          qty: newQty,
+          price: resolveUnitPrice(product, newQty),
+          isWholesalePrice: isWholesaleActive(product, newQty),
+        };
       }),
     );
   };
 
   const decrement = (lineId: string) => {
     setCart((currentCart) =>
-      currentCart.flatMap((item) =>
-        lineKey(item) === lineId ? (item.qty <= 1 ? [] : [{ ...item, qty: item.qty - 1 }]) : [item],
-      ),
+      currentCart.flatMap((item) => {
+        if (lineKey(item) !== lineId) return [item];
+        if (item.qty <= 1) return [];
+        const newQty = item.qty - 1;
+        if (item.variantId) return [{ ...item, qty: newQty }];
+        const product = productById.get(item.productId);
+        if (!product) return [{ ...item, qty: newQty }];
+        return [
+          {
+            ...item,
+            qty: newQty,
+            price: resolveUnitPrice(product, newQty),
+            isWholesalePrice: isWholesaleActive(product, newQty),
+          },
+        ];
+      }),
     );
   };
 
@@ -415,14 +478,31 @@ function POS() {
     setCart((currentCart) =>
       currentCart.map((item) => {
         if (lineKey(item) !== lineId) return item;
+        const isService = !item.variantId && productById.get(item.productId)?.isService;
         const stock = item.variantId
           ? (variantStockByVariant.get(item.variantId) ?? qty)
           : (productById.get(item.productId)?.stock ?? qty);
-        if (qty > stock) {
+        if (!isService && qty > stock) {
           toast.error("No hay más stock disponible.");
-          return { ...item, qty: stock };
+          if (item.variantId) return { ...item, qty: stock };
+          const cappedProduct = productById.get(item.productId);
+          if (!cappedProduct) return { ...item, qty: stock };
+          return {
+            ...item,
+            qty: stock,
+            price: resolveUnitPrice(cappedProduct, stock),
+            isWholesalePrice: isWholesaleActive(cappedProduct, stock),
+          };
         }
-        return { ...item, qty };
+        if (item.variantId) return { ...item, qty }; // mayoreo no aplica a variantes (alcance v1)
+        const product = productById.get(item.productId);
+        if (!product) return { ...item, qty };
+        return {
+          ...item,
+          qty,
+          price: resolveUnitPrice(product, qty),
+          isWholesalePrice: isWholesaleActive(product, qty),
+        };
       }),
     );
   };
@@ -521,14 +601,19 @@ function POS() {
         paymentReference: needsReference ? paymentReference : null,
       });
       const saleId = sale?.id ?? "reciente";
-      if (bankAccountId && sale?.databaseId && session) {
+      // Venta a crédito: no ha entrado dinero todavía, no se acredita a ningún
+      // banco hasta que se registre un abono (Cuentas por Cobrar).
+      if (!isCredit && bankAccountId && sale?.databaseId && session) {
         try {
           await createBankMovement(session, {
             accountId: bankAccountId,
             direction: "in",
             amount,
             concept: `Venta ${saleId}`,
+            reference: needsReference ? paymentReference : null,
             saleId: sale.databaseId,
+            exchangeRate: settings.countryCode === "VE" ? exchangeRate.rate : null,
+            exchangeRateCurrency: settings.countryCode === "VE" ? exchangeRate.currencyLabel : null,
           });
         } catch (bankError) {
           toast.error(getErrorMessage(bankError, "La venta se registró, pero no se pudo acreditar a la cuenta."));

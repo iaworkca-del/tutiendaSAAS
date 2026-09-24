@@ -6,7 +6,8 @@ import {
   Boxes,
   CreditCard,
   Download,
-  Printer,
+  FileSpreadsheet,
+  FileText,
   TrendingUp,
   Users,
 } from "lucide-react";
@@ -53,12 +54,19 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { DateRangeSelect } from "@/components/reports/DateRangeSelect";
 import { useBusinessSettings } from "@/hooks/useBusinessSettings";
 import { useDashboardData } from "@/hooks/useDashboardData";
 import { useDemoSession } from "@/hooks/useDemoSession";
 import { useSales } from "@/hooks/useSales";
 import { filterSalesByDate } from "@/lib/salesExport";
+import { exportReportToExcel, exportReportToPdf, type ReportExportData } from "@/lib/reportExport";
 import {
   fetchDailyProfitReport,
   getErrorMessage,
@@ -93,7 +101,7 @@ function Kpi({
 }
 
 function Reportes() {
-  const { formatMoney } = useBusinessSettings();
+  const { formatMoney, settings } = useBusinessSettings();
   const { currentLocationId } = useCurrentLocation();
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -198,47 +206,58 @@ function Reportes() {
     : [{ name: "Sin datos", value: 0 }];
   const salesLast7Days = salesByDayRange.length ? salesByDayRange : [{ day: "Sin datos", total: 0 }];
 
-  const exportCSV = () => {
-    const rows: (string | number)[][] = [
-      ["Reporte del negocio"],
-      [`Rango: ${effectiveFrom} a ${effectiveTo}`],
-      [],
-      ["Indicador", "Valor"],
-      ["Ventas del mes", data.totalMonth],
-      ["Productos", data.productsCount],
-      ["Clientes", data.customersCount],
-      ["Stock bajo", data.lowStockCount],
-      [],
-      ["Top categorías", "Total"],
-      ...data.salesByCategory.map((c) => [c.name, c.value]),
-      [],
-      ["Método de pago", "Total"],
-      ...data.salesByMethod.map((m) => [m.name, m.value]),
-      [],
-      ["Ventas por día (rango)", "Total"],
-      ...salesByDayRange.map((d) => [d.day, d.total]),
-      [],
-      ["Top productos", "Cantidad", "Total"],
-      ...topProducts.map((p) => [p.name, p.qty, p.revenue]),
-      [],
-      ["Crédito vs contado", "Total"],
-      ["Ventas de contado", creditSummary.cashTotal],
-      ["Ventas a crédito", creditSummary.creditTotal],
-      ["Pendiente de cobro", creditSummary.pending],
-      [],
-      ["N°", "Fecha", "Cliente", "Método", "Total", "Saldo pendiente"],
-      ...filteredSales.map((s) => [s.id, s.date, s.customer, s.method, s.total, s.balanceDue ?? 0]),
-    ];
-    const csv = rows
-      .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))
-      .join("\n");
-    const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "reporte.csv";
-    a.click();
-    URL.revokeObjectURL(url);
+  const buildReportExportData = (): ReportExportData => ({
+    rangeLabel: `${effectiveFrom} a ${effectiveTo}`,
+    kpis: {
+      salesLabel: hasRange ? "Ventas (rango)" : "Ventas mes",
+      salesValue: hasRange ? rangeTotal : data.totalMonth,
+      productsCount: data.productsCount,
+      customersCount: data.customersCount,
+      lowStockCount: data.lowStockCount,
+    },
+    salesByCategory: data.salesByCategory,
+    salesByMethod: data.salesByMethod,
+    salesByDay: salesByDayRange,
+    topProducts,
+    credit: {
+      cashTotal: creditSummary.cashTotal,
+      creditTotal: creditSummary.creditTotal,
+      pending: creditSummary.pending,
+      creditCount: creditSummary.creditCount,
+    },
+    sales: filteredSales.map((s) => ({
+      id: s.id,
+      date: s.date,
+      customer: s.customer,
+      method: s.method,
+      total: s.total,
+      balanceDue: s.balanceDue ?? 0,
+    })),
+  });
+
+  const [isDownloading, setIsDownloading] = useState(false);
+  const exportSettings = { businessName: settings.businessName, logoUrl: settings.logoUrl };
+
+  const handleDownloadExcel = async () => {
+    setIsDownloading(true);
+    try {
+      await exportReportToExcel(buildReportExportData(), exportSettings);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "No se pudo generar el Excel."));
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    setIsDownloading(true);
+    try {
+      await exportReportToPdf(buildReportExportData(), exportSettings, formatMoney);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "No se pudo generar el PDF."));
+    } finally {
+      setIsDownloading(false);
+    }
   };
 
   return (
@@ -249,14 +268,22 @@ function Reportes() {
         title="Reportes"
         description="Análisis del negocio."
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <DemoGuardedButton variant="brand" onAllowedClick={exportCSV}>
-              <Download className="mr-1 h-4 w-4" /> Exportar
-            </DemoGuardedButton>
-            <DemoGuardedButton variant="outline" onAllowedClick={() => window.print()}>
-              <Printer className="mr-1 h-4 w-4" /> Imprimir
-            </DemoGuardedButton>
-          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <DemoGuardedButton variant="brand" disabled={isDownloading}>
+                <Download className="mr-1 h-4 w-4" />
+                {isDownloading ? "Generando..." : "Descargar"}
+              </DemoGuardedButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={handleDownloadExcel}>
+                <FileSpreadsheet className="mr-2 h-4 w-4" /> Excel (.xlsx)
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={handleDownloadPdf}>
+                <FileText className="mr-2 h-4 w-4" /> PDF
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         }
       />
       <FallbackNotice show={!!error && source === "demo-fallback"}>
@@ -272,7 +299,7 @@ function Reportes() {
         />
       </div>
 
-      <div id="reportes-print">
+      <div>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi
           label={hasRange ? "Ventas (rango)" : "Ventas mes"}

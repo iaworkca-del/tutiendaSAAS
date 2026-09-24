@@ -1,8 +1,9 @@
 // Importador de inventario desde Excel/CSV exportado de otro sistema (ej.
 // Loyverse): filas "Item" (producto) seguidas de sus filas "Variacion" (una
 // por talla/color/diseño), con una columna de stock por cada sucursal del
-// sistema de origen. No hay columna de precio de venta, solo costo — el
-// precio se calcula aplicando un margen % sobre el costo al importar.
+// sistema de origen. Si el archivo trae una columna de precio de venta, se
+// usa tal cual; si no, el precio se calcula aplicando un margen % sobre el
+// costo al importar.
 
 function normalizeHeader(value: unknown): string {
   return String(value ?? "")
@@ -27,7 +28,12 @@ const FIXED_COLUMNS = new Set([
   "unidad",
   "cantidad",
   "valor en inventario",
+  "precio",
+  "precio de venta",
+  "precio venta",
 ]);
+
+const PRICE_HEADERS = ["precio", "precio de venta", "precio venta"];
 
 export interface ParsedVariant {
   name: string;
@@ -40,6 +46,8 @@ export interface ParsedProduct {
   barcode: string;
   category: string;
   cost: number;
+  /** Precio de venta tomado del archivo, si trae esa columna. null = calcularlo por margen. */
+  price: number | null;
   unit: string;
   locationStock: Record<string, number>;
   variants: ParsedVariant[];
@@ -69,6 +77,7 @@ export function parseInventoryRows(rows: unknown[][]): ParseResult {
     costo: normalized.indexOf("costo unitario"),
     unidad: normalized.indexOf("unidad"),
     cantidad: normalized.indexOf("cantidad"),
+    precio: PRICE_HEADERS.map((h) => normalized.indexOf(h)).find((i) => i !== -1) ?? -1,
   };
 
   if (idx.tipo === -1 || idx.nombre === -1) {
@@ -104,6 +113,7 @@ export function parseInventoryRows(rows: unknown[][]): ParseResult {
         barcode: idx.sku !== -1 ? String(row[idx.sku] ?? "").trim() : "",
         category: idx.categoria !== -1 ? String(row[idx.categoria] ?? "").trim() : "",
         cost: idx.costo !== -1 ? toNum(row[idx.costo]) : 0,
+        price: idx.precio !== -1 && String(row[idx.precio] ?? "").trim() !== "" ? toNum(row[idx.precio]) : null,
         unit: idx.unidad !== -1 ? String(row[idx.unidad] ?? "").trim() : "und",
         locationStock,
         variants: [],

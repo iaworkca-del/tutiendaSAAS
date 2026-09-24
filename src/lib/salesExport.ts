@@ -1,5 +1,6 @@
 import type { Sale } from "@/types";
 import { convertToSecondaryAmount, formatSecondaryAmount } from "@/lib/exchangeRate";
+import { buildWhatsAppUrl } from "@/lib/whatsapp";
 
 // Datos del negocio que aparecen en el encabezado del recibo / archivo.
 export interface SalesExportSettings {
@@ -195,4 +196,149 @@ export function printReceipts(
     win.print();
     cleanup();
   }, 350);
+}
+
+// Genera el mismo recibo (una venta) como un PDF real, para poder compartirlo
+// como archivo (no solo un link de WhatsApp con texto, que no admite adjuntos).
+export async function buildSaleReceiptPdfBlob(
+  sale: Sale,
+  settings: SalesExportSettings,
+  money: (n: number) => string,
+): Promise<Blob> {
+  const { default: JsPDF } = await import("jspdf");
+  const { autoTable } = await import("jspdf-autotable");
+  const doc = new JsPDF({ unit: "mm", format: [80, 200] });
+  const marginX = 6;
+  const pageWidth = 80;
+  let y = 8;
+
+  if (settings.logoUrl) {
+    try {
+      const mimeMatch = /^data:image\/(png|jpe?g|webp);base64,/i.exec(settings.logoUrl);
+      const format = mimeMatch ? mimeMatch[1].replace("jpg", "jpeg").toUpperCase() : "JPEG";
+      doc.addImage(settings.logoUrl, format, pageWidth / 2 - 8, y, 16, 16);
+      y += 19;
+    } catch {
+      // logo con formato no soportado por jsPDF: se omite, el resto del recibo sigue igual
+    }
+  }
+
+  doc.setFontSize(11);
+  doc.setTextColor(20, 20, 20);
+  doc.text(settings.businessName, pageWidth / 2, y, { align: "center" });
+  y += 5;
+  if (settings.fiscalIdLabel || settings.sampleFiscalId) {
+    doc.setFontSize(8);
+    doc.setTextColor(110, 110, 110);
+    doc.text(`${settings.fiscalIdLabel ?? ""} ${settings.sampleFiscalId ?? ""}`.trim(), pageWidth / 2, y, {
+      align: "center",
+    });
+    y += 4;
+  }
+  doc.setFontSize(8);
+  doc.setTextColor(110, 110, 110);
+  doc.text(
+    `${sale.type} · ${sale.method}${sale.paymentReference ? ` (Ref. ${sale.paymentReference})` : ""}`,
+    pageWidth / 2,
+    y,
+    { align: "center" },
+  );
+  y += 6;
+
+  doc.setTextColor(20, 20, 20);
+  doc.setFontSize(9);
+  doc.text(sale.id, marginX, y);
+  doc.text(sale.date, pageWidth - marginX, y, { align: "right" });
+  y += 5;
+  doc.text(`Cliente: ${sale.customer}`, marginX, y);
+  y += 4;
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: marginX, right: marginX },
+    head: [["Producto", "Total"]],
+    body: sale.items.map((item) => [
+      `${item.qty}× ${item.name}${item.variantLabel ? ` (${item.variantLabel})` : ""}`,
+      money(item.qty * item.price),
+    ]),
+    theme: "plain",
+    styles: { fontSize: 8, cellPadding: 1 },
+    headStyles: { fontStyle: "bold" },
+    columnStyles: { 1: { halign: "right", cellWidth: 20 } },
+  });
+  y = ((doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable?.finalY ?? y) + 4;
+
+  const secondary =
+    sale.exchangeRate && sale.exchangeRateCurrency && settings.currencyCode
+      ? convertToSecondaryAmount(sale.total, settings.currencyCode, sale.exchangeRate, sale.exchangeRateCurrency)
+      : null;
+
+  doc.setDrawColor(200);
+  doc.line(marginX, y, pageWidth - marginX, y);
+  y += 4;
+  doc.setFontSize(8);
+  doc.text("Subtotal", marginX, y);
+  doc.text(money(sale.subtotal), pageWidth - marginX, y, { align: "right" });
+  y += 4;
+  doc.text(settings.taxName || "IVA", marginX, y);
+  doc.text(money(sale.igv), pageWidth - marginX, y, { align: "right" });
+  y += 5;
+  doc.setFontSize(11);
+  doc.setFont("helvetica", "bold");
+  doc.text("Total", marginX, y);
+  doc.text(money(sale.total), pageWidth - marginX, y, { align: "right" });
+  doc.setFont("helvetica", "normal");
+  y += 5;
+  if (secondary) {
+    doc.setFontSize(9);
+    doc.text(`Total (${secondary.label === "Bs" ? "Bs" : secondary.label})`, marginX, y);
+    doc.text(formatSecondaryAmount(secondary)?.replace("≈ ", "") ?? "", pageWidth - marginX, y, {
+      align: "right",
+    });
+  }
+
+  return doc.output("blob");
+}
+
+// Comparte el recibo de UNA venta por WhatsApp: va DIRECTO al chat del
+// cliente (wa.me admite texto, pero nunca un archivo adjunto — esa es una
+// limitación de WhatsApp, no de la app) con el detalle armado en texto y,
+// al final, el link a la página pública del comprobante (misma idea que
+// Katálogo/Menú Digital: la página muestra el recibo en vivo, con un botón
+// para descargar el PDF ahí — no hace falta subir ni guardar ningún archivo).
+export function shareSaleReceiptViaWhatsApp(
+  sale: Sale,
+  phone: string,
+  countryCode: string,
+  settings: SalesExportSettings,
+  money: (n: number) => string,
+): boolean {
+  const divider = "┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄";
+  const lines = sale.items.map(
+    (item) =>
+      `🔸 ${item.qty}× ${item.name}${item.variantLabel ? ` (${item.variantLabel})` : ""} — ${money(
+        item.qty * item.price,
+      )}`,
+  );
+  const receiptUrl = `${window.location.origin}/recibo/${sale.databaseId ?? sale.id}`;
+  const message = [
+    `👋 Hola *${sale.customer}*, aquí tienes tu recibo de *${settings.businessName}*.`,
+    "",
+    `🧾 *Recibo ${sale.id}* · 📅 ${sale.date}`,
+    `💳 ${sale.method}${sale.paymentReference ? ` (Ref. ${sale.paymentReference})` : ""}`,
+    divider,
+    lines.join("\n"),
+    divider,
+    `💰 *Total: ${money(sale.total)}*`,
+    "",
+    "📎 Ver o descargar el comprobante:",
+    receiptUrl,
+    "",
+    "🙏 ¡Gracias por tu compra!",
+  ].join("\n");
+
+  const waUrl = buildWhatsAppUrl(phone, countryCode, message);
+  if (!waUrl) return false;
+  window.open(waUrl, "_blank", "noopener,noreferrer");
+  return true;
 }

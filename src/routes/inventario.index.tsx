@@ -130,14 +130,17 @@ function Inventario() {
   }, [location, loadLocationStock]);
 
   // Por local: solo los productos de ese local, con su stock. "Todos" = total.
+  // Los servicios no manejan stock — no tienen lugar en esta pantalla.
   const products = useMemo(() => {
-    if (location === ALL_LOCATIONS || !locStock) return baseProducts;
-    return baseProducts
+    const withoutServices = baseProducts.filter((p) => !p.isService);
+    if (location === ALL_LOCATIONS || !locStock) return withoutServices;
+    return withoutServices
       .filter((p) => locStock.has(p.id))
       .map((p) => ({ ...p, stock: locStock.get(p.id) ?? 0 }));
   }, [baseProducts, location, locStock]);
 
   const valor = products.reduce((s, p) => s + p.cost * p.stock, 0);
+  const valorVenta = products.reduce((s, p) => s + p.price * p.stock, 0);
   const bajo = products.filter((p) => p.stock > 0 && p.stock < 10);
   const sin = products.filter((p) => p.stock === 0);
   const allSorted = useMemo(
@@ -251,9 +254,15 @@ function Inventario() {
       <FallbackNotice show={!!error && source === "demo-fallback"}>
         No se pudo leer Supabase todavía. Mostrando inventario de prueba.
       </FallbackNotice>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <Kpi icon={Package} label="Productos" value={products.length} />
         <Kpi icon={DollarSign} label="Valor inventario" value={formatMoney(valor)} />
+        <Kpi
+          icon={DollarSign}
+          label="Valor inventario venta"
+          value={formatMoney(valorVenta)}
+          tone="bg-emerald-100 text-emerald-700"
+        />
         <Kpi
           icon={AlertTriangle}
           label="Stock bajo"

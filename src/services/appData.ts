@@ -70,6 +70,12 @@ export interface CreateProductInput {
   priceIncludesTax?: boolean;
   /** Optional product photo (data URL or image URL). Pass null to clear. */
   imageUrl?: string | null;
+  /** Precio por mayor (opcional). Pasar null para quitarlo. */
+  wholesalePrice?: number | null;
+  /** Cantidad mínima para que aplique wholesalePrice. Pasar null para quitarlo. */
+  wholesaleMinQty?: number | null;
+  /** Servicio (sin stock/sucursal/unidad/variantes). */
+  isService?: boolean;
   /**
    * Puntos de venta donde está el producto + su stock en cada uno. Si se pasa,
    * `stock` (total) se calcula como la suma y se sincroniza product_locations.
@@ -201,6 +207,15 @@ function mapProduct(row: ProductRow, categoryById: Map<string, string>): Product
     variantAttributes:
       (row as { variant_attributes?: string[] | null }).variant_attributes ?? undefined,
     sortOrder: toNumber((row as { sort_order?: number | null }).sort_order),
+    wholesalePrice:
+      (row as { wholesale_price?: number | string | null }).wholesale_price == null
+        ? null
+        : toNumber((row as { wholesale_price?: number | string | null }).wholesale_price),
+    wholesaleMinQty:
+      (row as { wholesale_min_qty?: number | string | null }).wholesale_min_qty == null
+        ? null
+        : toNumber((row as { wholesale_min_qty?: number | string | null }).wholesale_min_qty),
+    isService: Boolean((row as { is_service?: boolean | null }).is_service),
   };
 }
 
@@ -222,7 +237,7 @@ function mapSupplier(row: SupplierRow): Supplier {
   };
 }
 
-function mapSale(row: SaleRow, items: SaleItemRow[]): Sale {
+function mapSale(row: SaleRow, items: SaleItemRow[], orderNumber?: string | null): Sale {
   return {
     id: row.sale_number || row.id,
     databaseId: row.id,
@@ -249,6 +264,8 @@ function mapSale(row: SaleRow, items: SaleItemRow[]): Sale {
     paymentReference:
       (row as unknown as { payment_reference?: string | null }).payment_reference ?? null,
     sellerId: (row as unknown as { created_by?: string | null }).created_by ?? null,
+    locationId: (row as unknown as { location_id?: string | null }).location_id ?? null,
+    orderNumber: orderNumber ?? null,
   };
 }
 
@@ -308,6 +325,51 @@ function requireCompanyId(session: DemoSession) {
   return session.companyId;
 }
 
+export interface DashboardProductLite {
+  id: string;
+  name: string;
+  stock: number;
+  unit: string;
+  isService: boolean;
+}
+
+// Versión liviana del catálogo, solo para el Dashboard: ahí solo se cuentan
+// productos/clientes y se listan los de poco stock, nunca se muestra la foto.
+// fetchCompanyCatalog trae TODO el producto incluida la foto (guardada como
+// base64 en la fila, puede pesar cientos de KB por producto) — innecesario
+// acá y es la principal causa de que el dashboard tarde en cargar.
+export async function fetchDashboardCatalog(
+  companyId?: string,
+): Promise<{ products: DashboardProductLite[]; customersCount: number }> {
+  const productsQuery = supabase
+    .from("products")
+    .select("id, name, stock, unit, is_service")
+    .is("deleted_at", null)
+    .eq("active", true);
+  const customersQuery = supabase
+    .from("customers")
+    .select("id", { count: "exact", head: true })
+    .is("deleted_at", null);
+
+  const [productsResult, customersResult] = await Promise.all([
+    companyId ? productsQuery.eq("company_id", companyId) : productsQuery,
+    companyId ? customersQuery.eq("company_id", companyId) : customersQuery,
+  ]);
+  if (productsResult.error) throw productsResult.error;
+  if (customersResult.error) throw customersResult.error;
+
+  return {
+    products: ((productsResult.data ?? []) as any[]).map((row) => ({
+      id: row.id,
+      name: row.name,
+      stock: toNumber(row.stock),
+      unit: row.unit,
+      isService: Boolean(row.is_service),
+    })),
+    customersCount: customersResult.count ?? 0,
+  };
+}
+
 export async function fetchCompanyCatalog(companyId?: string): Promise<CompanyCatalog> {
   const categoriesQuery = supabase
     .from("categories")
@@ -316,7 +378,7 @@ export async function fetchCompanyCatalog(companyId?: string): Promise<CompanyCa
   const productsQuery = supabase
     .from("products")
     .select(
-      "id, company_id, category_id, supplier_id, name, barcode, cost, price, stock, unit, image_url, price_includes_tax, has_variants, variant_attributes, active, is_demo_data, created_at, updated_at, deleted_at, sort_order",
+      "id, company_id, category_id, supplier_id, name, barcode, cost, price, stock, unit, image_url, price_includes_tax, has_variants, variant_attributes, active, is_demo_data, created_at, updated_at, deleted_at, sort_order, wholesale_price, wholesale_min_qty, is_service",
     )
     .is("deleted_at", null)
     .eq("active", true);
@@ -368,7 +430,7 @@ export async function fetchSales(companyId?: string, locationId?: string): Promi
   let salesQuery = (supabase as any)
     .from("sales")
     .select(
-      "id, company_id, customer_id, sale_number, document_type, payment_method, customer_name, sale_date, subtotal, tax, total, status, created_by, is_demo_data, created_at, updated_at, deleted_at, exchange_rate, exchange_rate_currency, balance_due, payment_reference",
+      "id, company_id, location_id, customer_id, sale_number, document_type, payment_method, customer_name, sale_date, subtotal, tax, total, status, created_by, is_demo_data, created_at, updated_at, deleted_at, exchange_rate, exchange_rate_currency, balance_due, payment_reference",
     )
     .is("deleted_at", null);
   if (companyId) salesQuery = salesQuery.eq("company_id", companyId);
@@ -391,7 +453,23 @@ export async function fetchSales(companyId?: string, locationId?: string): Promi
   if (itemsError) throw itemsError;
 
   const itemsBySale = groupSaleItemsBySale((itemRows ?? []) as SaleItemRow[]);
-  return (salesRows as SaleRow[]).map((sale) => mapSale(sale, itemsBySale.get(sale.id) ?? []));
+
+  // N° del pedido de origen, para las ventas que salieron de "Completar y
+  // facturar" un pedido (orders.sale_id -> sales.id, no al revés).
+  const { data: orderRows } = await (supabase as any)
+    .from("orders")
+    .select("sale_id, order_number")
+    .in("sale_id", saleIds);
+  const orderNumberBySale = new Map<string, string>(
+    (orderRows ?? []).map((row: { sale_id: string; order_number: string }) => [
+      row.sale_id,
+      row.order_number,
+    ]),
+  );
+
+  return (salesRows as SaleRow[]).map((sale) =>
+    mapSale(sale, itemsBySale.get(sale.id) ?? [], orderNumberBySale.get(sale.id)),
+  );
 }
 
 /**
@@ -569,6 +647,8 @@ export async function createSaleFromCart({
   const saleId = payload.sale_id ?? (typeof data === "string" ? data : null);
   if (!saleId) throw new Error("Supabase no devolvió el ID de la venta.");
 
+  syncProductsToExternalCatalogs(companyId, items.map((item) => item.productId));
+
   const sale = await fetchSaleById(saleId, companyId);
   if (!sale) return null;
   return {
@@ -632,9 +712,24 @@ export async function fetchUnits(companyId?: string): Promise<Unit[]> {
 export async function createUnit(session: DemoSession, name: string) {
   const cleanName = name.trim();
   if (!cleanName) throw new Error("Ingresa el nombre de la etiqueta.");
+  const companyId = requireCompanyId(session);
+
+  // Evita duplicados (ej. "und" vs "Unidad", o el mismo nombre con distinta
+  // mayúscula): si ya existe uno igual (sin importar mayúsculas/espacios),
+  // se reutiliza en vez de crear uno nuevo.
+  const { data: existing } = await supabase
+    .from("units")
+    .select("id, name")
+    .eq("company_id", companyId)
+    .is("deleted_at", null);
+  const match = (existing ?? []).find(
+    (unit) => unit.name.trim().toLowerCase() === cleanName.toLowerCase(),
+  );
+  if (match) return match.id as string;
+
   const { data, error } = await supabase
     .from("units")
-    .insert({ company_id: requireCompanyId(session), name: cleanName })
+    .insert({ company_id: companyId, name: cleanName })
     .select("id")
     .single();
   if (error) throw error;
@@ -668,6 +763,81 @@ export async function deleteUnit(unitId: string) {
     .update({ deleted_at: new Date().toISOString(), active: false })
     .eq("id", unitId);
   if (error) throw error;
+}
+
+export interface PublicReceiptItem {
+  productName: string;
+  variantLabel: string | null;
+  qty: number;
+  unitPrice: number;
+  total: number;
+}
+
+export interface PublicReceipt {
+  id: string;
+  saleNumber: string;
+  saleDate: string;
+  documentType: string;
+  paymentMethod: string;
+  paymentReference: string | null;
+  customerName: string;
+  subtotal: number;
+  tax: number;
+  total: number;
+  balanceDue: number | null;
+  exchangeRate: number | null;
+  exchangeRateCurrency: string | null;
+  items: PublicReceiptItem[];
+  company: {
+    name: string;
+    logoUrl: string | null;
+    fiscalIdLabel: string | null;
+    fiscalId: string | null;
+    taxName: string | null;
+    currencyCode: string;
+    locale: string;
+  };
+}
+
+// Comprobante público de una venta (sin sesión): se comparte por WhatsApp
+// como un link en vez de un archivo — ver 27_recibo_publico.sql. Devuelve
+// null si la venta no existe (link inválido/venta eliminada).
+export async function fetchPublicReceipt(saleId: string): Promise<PublicReceipt | null> {
+  const { data, error } = await (supabase as any).rpc("get_public_receipt", { p_sale_id: saleId });
+  if (error) throw error;
+  if (!data) return null;
+  const row = data as Record<string, any>;
+  return {
+    id: row.id,
+    saleNumber: row.sale_number,
+    saleDate: row.sale_date,
+    documentType: row.document_type,
+    paymentMethod: row.payment_method,
+    paymentReference: row.payment_reference ?? null,
+    customerName: row.customer_name,
+    subtotal: Number(row.subtotal) || 0,
+    tax: Number(row.tax) || 0,
+    total: Number(row.total) || 0,
+    balanceDue: row.balance_due != null ? Number(row.balance_due) : null,
+    exchangeRate: row.exchange_rate != null ? Number(row.exchange_rate) : null,
+    exchangeRateCurrency: row.exchange_rate_currency ?? null,
+    items: ((row.items ?? []) as Record<string, any>[]).map((item) => ({
+      productName: item.product_name,
+      variantLabel: item.variant_label ?? null,
+      qty: Number(item.qty) || 0,
+      unitPrice: Number(item.unit_price) || 0,
+      total: Number(item.total) || 0,
+    })),
+    company: {
+      name: row.company?.name ?? "",
+      logoUrl: row.company?.logo_url ?? null,
+      fiscalIdLabel: row.company?.fiscal_id_label ?? null,
+      fiscalId: row.company?.fiscal_id ?? null,
+      taxName: row.company?.tax_name ?? null,
+      currencyCode: row.company?.currency_code ?? "USD",
+      locale: row.company?.locale ?? "es",
+    },
+  };
 }
 
 // True when PostgREST rejects a write because a column isn't in the schema yet
@@ -757,7 +927,9 @@ export async function deleteSupplier(supplierId: string) {
 }
 
 // Total stock = suma del stock asignado por punto de venta (cuando se usa multi-local).
+// Un servicio no maneja stock en absoluto.
 function totalStock(input: CreateProductInput) {
+  if (input.isService) return 0;
   if (input.locations && input.locations.length > 0) {
     return input.locations.reduce((sum, loc) => sum + (loc.stock || 0), 0);
   }
@@ -892,6 +1064,7 @@ export async function syncProductVariants(
     p_variants: payload as never,
   });
   if (error) throw error;
+  syncProductsToExternalCatalogs(session.companyId, [productId]);
 }
 
 export interface LowStockRow {
@@ -1081,6 +1254,7 @@ export async function createStockAdjustment(
     p_reason: input.reason ?? undefined,
   });
   if (error) throw error;
+  syncProductsToExternalCatalogs(session.companyId, [input.productId]);
   return data as {
     product_id: string;
     location_id: string;
@@ -1118,6 +1292,64 @@ async function syncProductLocations(
   if (keep.length > 0) deactivate = deactivate.not("location_id", "in", `(${keep.join(",")})`);
   const { error } = await deactivate;
   if (error) throw error;
+
+  // products.stock se guarda con lo que mandó el formulario (totalStock), no
+  // con lo que quedó realmente activo aquí — si se desactivó una sucursal
+  // (o el formulario no traía todas), products.stock puede quedar más alto
+  // que el stock real vendible, y una venta/pedido rechaza el producto por
+  // "insuficiente" aunque el catálogo lo muestre con unidades. Se recalcula
+  // siempre desde la fuente real (igual que hacen create_sale/complete_order).
+  const { data: activeRows, error: sumError } = await supabase
+    .from("product_locations")
+    .select("stock")
+    .eq("product_id", productId)
+    .eq("is_active", true);
+  if (sumError) throw sumError;
+  const realStock = (activeRows ?? []).reduce((sum, row) => sum + (toNumber(row.stock) || 0), 0);
+  const { error: stockError } = await supabase
+    .from("products")
+    .update({ stock: realStock } as never)
+    .eq("id", productId);
+  if (stockError) throw stockError;
+}
+
+const PRODUCT_PHOTOS_BUCKET = "product-photos";
+
+async function uploadPhotoToStorage(path: string, dataUrl: string): Promise<string> {
+  const blob = await fetch(dataUrl).then((res) => res.blob());
+  const { error } = await supabase.storage.from(PRODUCT_PHOTOS_BUCKET).upload(path, blob, {
+    contentType: "image/jpeg",
+    upsert: true,
+  });
+  if (error) throw error;
+  return supabase.storage.from(PRODUCT_PHOTOS_BUCKET).getPublicUrl(path).data.publicUrl;
+}
+
+export async function uploadProductPhoto(companyId: string, dataUrl: string): Promise<string> {
+  return uploadPhotoToStorage(`companies/${companyId}/products/${crypto.randomUUID()}.jpg`, dataUrl);
+}
+
+export async function uploadCompanyLogo(companyId: string, dataUrl: string): Promise<string> {
+  return uploadPhotoToStorage(`companies/${companyId}/logo.jpg`, dataUrl);
+}
+
+export async function uploadPlatformLogo(dataUrl: string): Promise<string> {
+  return uploadPhotoToStorage(`platform/logo.jpg`, dataUrl);
+}
+
+const COMPANY_BACKUPS_BUCKET = "company-backups";
+
+// Sube una copia del backup a Supabase Storage (bucket privado, solo la
+// propia empresa o un admin de plataforma pueden leerlo) — así no depende de
+// que el dueño guarde bien el archivo descargado.
+export async function uploadBackupCopy(companyId: string, fileName: string, json: string): Promise<void> {
+  const blob = new Blob([json], { type: "application/json" });
+  const path = `companies/${companyId}/${fileName}`;
+  const { error } = await supabase.storage.from(COMPANY_BACKUPS_BUCKET).upload(path, blob, {
+    contentType: "application/json",
+    upsert: true,
+  });
+  if (error) throw error;
 }
 
 export async function createProduct(session: DemoSession, input: CreateProductInput) {
@@ -1140,19 +1372,23 @@ export async function createProduct(session: DemoSession, input: CreateProductIn
       cost: input.cost,
       price: input.price,
       stock,
-      unit: input.unit.trim() || "und",
+      unit: input.isService ? "Servicio" : input.unit.trim() || "und",
+      is_service: input.isService ?? false,
       ...(input.priceIncludesTax !== undefined
         ? { price_includes_tax: input.priceIncludesTax }
         : {}),
       ...(input.imageUrl !== undefined ? { image_url: input.imageUrl || null } : {}),
+      ...(input.wholesalePrice !== undefined ? { wholesale_price: input.wholesalePrice } : {}),
+      ...(input.wholesaleMinQty !== undefined ? { wholesale_min_qty: input.wholesaleMinQty } : {}),
     } as never)
     .select("id")
     .single();
   if (error) throw error;
   const productId = (data as { id: string }).id;
-  if (input.locations) {
+  if (input.locations && !input.isService) {
     await syncProductLocations(companyId, productId, input.locations);
   }
+  syncProductsToExternalCatalogs(companyId, [productId]);
   return productId;
 }
 
@@ -1176,18 +1412,21 @@ export async function updateProduct(
     cost: input.cost,
     price: input.price,
     stock,
-    unit: input.unit.trim() || "und",
+    unit: input.isService ? "Servicio" : input.unit.trim() || "und",
+    is_service: input.isService ?? false,
     updated_at: new Date().toISOString(),
   };
   if (input.imageUrl !== undefined) updates.image_url = input.imageUrl || null;
   if (input.priceIncludesTax !== undefined) updates.price_includes_tax = input.priceIncludesTax;
+  updates.wholesale_price = input.wholesalePrice ?? null;
+  updates.wholesale_min_qty = input.wholesaleMinQty ?? null;
   const { error } = await supabase
     .from("products")
     .update(updates as never)
     .eq("id", productId);
   if (error) throw error;
 
-  if (input.locations) {
+  if (input.locations && !input.isService) {
     let cid = companyId;
     if (!cid) {
       const { data } = await supabase
@@ -1199,6 +1438,7 @@ export async function updateProduct(
     }
     if (cid) await syncProductLocations(cid, productId, input.locations);
   }
+  syncProductsToExternalCatalogs(companyId, [productId]);
 }
 
 // Soft-delete en cascada vía RPC: producto + variantes (libera índice único de
@@ -1288,6 +1528,13 @@ export async function deletePlan(planId: string) {
 
 // ---- Caja (cash register) ----
 
+export interface CashSessionMethodTotal {
+  method: string;
+  expected: number;
+  real: number;
+  difference: number;
+}
+
 export interface CashSession {
   id: string;
   status: string;
@@ -1299,6 +1546,8 @@ export interface CashSession {
   difference: number | null;
   openedBy: string | null;
   closedBy: string | null;
+  /** Desglose por forma de pago (Efectivo, tarjeta, Pago Móvil...) al cerrar. */
+  byMethod: CashSessionMethodTotal[];
 }
 
 export interface CashMovement {
@@ -1310,7 +1559,7 @@ export interface CashMovement {
 }
 
 const CASH_SESSION_COLS =
-  "id, status, opening_amount, opened_at, closed_at, real_amount, expected_amount, difference, opened_by, closed_by";
+  "id, status, opening_amount, opened_at, closed_at, real_amount, expected_amount, difference, opened_by, closed_by, by_method";
 
 function mapCashSession(row: {
   id: string;
@@ -1323,7 +1572,16 @@ function mapCashSession(row: {
   difference: number | null;
   opened_by?: string | null;
   closed_by?: string | null;
+  by_method?: unknown;
 }): CashSession {
+  const byMethod = Array.isArray(row.by_method)
+    ? (row.by_method as Record<string, unknown>[]).map((item) => ({
+        method: String(item.method ?? ""),
+        expected: toNumber(item.expected),
+        real: toNumber(item.real),
+        difference: toNumber(item.difference),
+      }))
+    : [];
   return {
     id: row.id,
     status: row.status,
@@ -1335,6 +1593,7 @@ function mapCashSession(row: {
     difference: row.difference == null ? null : toNumber(row.difference),
     openedBy: row.opened_by ?? null,
     closedBy: row.closed_by ?? null,
+    byMethod,
   };
 }
 
@@ -1359,7 +1618,7 @@ export async function fetchOpenCashSession(
   companyId?: string,
   locationId?: string,
 ): Promise<CashSession | null> {
-  let query = supabase
+  let query = (supabase as any)
     .from("cash_sessions")
     .select(CASH_SESSION_COLS)
     .eq("status", "open")
@@ -1378,7 +1637,7 @@ export async function fetchCashClosings(
   companyId?: string,
   locationId?: string,
 ): Promise<CashSession[]> {
-  let query = supabase
+  let query = (supabase as any)
     .from("cash_sessions")
     .select(CASH_SESSION_COLS)
     .eq("status", "closed")
@@ -1469,6 +1728,9 @@ export interface BankMovement {
   reconciledAt: string | null;
   createdBy: string | null;
   createdAt: string;
+  /** Tasa vigente al momento del movimiento (venta/abono/compra), no la de hoy. */
+  exchangeRate: number | null;
+  exchangeRateCurrency: string | null;
 }
 
 function mapBankMovement(row: Record<string, unknown>): BankMovement {
@@ -1485,6 +1747,8 @@ function mapBankMovement(row: Record<string, unknown>): BankMovement {
     reconciledAt: (row.reconciled_at as string) ?? null,
     createdBy: (row.created_by as string) ?? null,
     createdAt: row.created_at as string,
+    exchangeRate: row.exchange_rate != null ? toNumber(row.exchange_rate) : null,
+    exchangeRateCurrency: (row.exchange_rate_currency as string) ?? null,
   };
 }
 
@@ -1591,7 +1855,7 @@ export async function fetchBankMovements(accountId: string): Promise<BankMovemen
   const { data, error } = await (supabase as any)
     .from("bank_movements")
     .select(
-      "id, account_id, direction, amount, concept, reference, sale_id, purchase_id, reconciled, reconciled_at, created_by, created_at",
+      "id, account_id, direction, amount, concept, reference, sale_id, purchase_id, reconciled, reconciled_at, created_by, created_at, exchange_rate, exchange_rate_currency",
     )
     .eq("account_id", accountId)
     .order("created_at", { ascending: false });
@@ -1609,6 +1873,8 @@ export async function createBankMovement(
     reference?: string | null;
     saleId?: string | null;
     purchaseId?: string | null;
+    exchangeRate?: number | null;
+    exchangeRateCurrency?: string | null;
   },
 ) {
   if (!session.userId) throw new Error("No autenticado.");
@@ -1623,6 +1889,8 @@ export async function createBankMovement(
     sale_id: input.saleId ?? null,
     purchase_id: input.purchaseId ?? null,
     created_by: session.userId,
+    exchange_rate: input.exchangeRate ?? null,
+    exchange_rate_currency: input.exchangeRateCurrency ?? null,
   });
   if (error) throw error;
 }
@@ -1675,6 +1943,127 @@ export async function deletePaymentMethodAccount(id: string) {
   if (error) throw error;
 }
 
+export type ExternalCatalogSource = "katalogo_digital" | "menu_digital";
+
+export interface ExternalCatalogLink {
+  id: string;
+  source: ExternalCatalogSource;
+  externalBusinessId: string;
+  externalSlug: string | null;
+  webhookSecret: string;
+  active: boolean;
+}
+
+// Vínculo opcional con Katálogo Digital / Menú Digital: cuando existe y está
+// activo, un pedido hecho ahí llega solo como Pedido en esta empresa (ver
+// Edge Function "external-order-webhook"). Sin vínculo, nada cambia.
+export async function fetchExternalCatalogLinks(companyId?: string): Promise<ExternalCatalogLink[]> {
+  if (!companyId) return [];
+  const { data, error } = await (supabase as any)
+    .from("external_catalog_links")
+    .select("id, source, external_business_id, external_slug, webhook_secret, active")
+    .eq("company_id", companyId);
+  if (error) throw error;
+  return ((data ?? []) as Record<string, unknown>[]).map((row) => ({
+    id: row.id as string,
+    source: row.source as ExternalCatalogSource,
+    externalBusinessId: row.external_business_id as string,
+    externalSlug: (row.external_slug as string | null) ?? null,
+    webhookSecret: row.webhook_secret as string,
+    active: row.active as boolean,
+  }));
+}
+
+export async function upsertExternalCatalogLink(
+  session: DemoSession,
+  input: {
+    source: ExternalCatalogSource;
+    externalBusinessId: string;
+    externalSlug?: string | null;
+    webhookSecret: string;
+    active: boolean;
+  },
+): Promise<ExternalCatalogLink> {
+  const { data, error } = await (supabase as any)
+    .from("external_catalog_links")
+    .upsert(
+      {
+        company_id: requireCompanyId(session),
+        source: input.source,
+        external_business_id: input.externalBusinessId,
+        external_slug: input.externalSlug || null,
+        webhook_secret: input.webhookSecret,
+        active: input.active,
+      },
+      { onConflict: "company_id,source" },
+    )
+    .select("id, source, external_business_id, external_slug, webhook_secret, active")
+    .single();
+  if (error) throw error;
+  return {
+    id: data.id as string,
+    source: data.source as ExternalCatalogSource,
+    externalBusinessId: data.external_business_id as string,
+    externalSlug: (data.external_slug as string | null) ?? null,
+    webhookSecret: data.webhook_secret as string,
+    active: data.active as boolean,
+  };
+}
+
+export async function setExternalCatalogLinkActive(id: string, active: boolean) {
+  const { error } = await (supabase as any).from("external_catalog_links").update({ active }).eq("id", id);
+  if (error) throw error;
+}
+
+export async function deleteExternalCatalogLink(id: string) {
+  const { error } = await (supabase as any).from("external_catalog_links").delete().eq("id", id);
+  if (error) throw error;
+}
+
+export interface ImportExternalCatalogResult {
+  created: number;
+  matched: number;
+  alreadyLinked: number;
+  skipped: number;
+  note?: string;
+}
+
+// Trae el catálogo de Katálogo/Menú Digital y crea/vincula sus productos con
+// el catálogo de esta empresa (ver Edge Function "import-external-catalog"),
+// para que los pedidos que lleguen por el webhook puedan descontar stock real.
+export async function importExternalCatalog(
+  source: ExternalCatalogSource,
+): Promise<ImportExternalCatalogResult> {
+  const { data, error } = await supabase.functions.invoke("import-external-catalog", {
+    body: { source },
+  });
+  if (error) {
+    throw new Error(
+      await invokeFunctionError(
+        error,
+        "No se pudo importar el catálogo. Verifica que la Edge Function 'import-external-catalog' esté desplegada.",
+      ),
+    );
+  }
+  if (data?.error) throw new Error(data.error);
+  return data as ImportExternalCatalogResult;
+}
+
+// Empuja el stock/datos de estos productos hacia Katálogo Digital si la
+// empresa tiene la integración activa (no hace nada si no la tiene). Se llama
+// "fire and forget" justo después de que una venta/compra/ajuste ya se guardó
+// con éxito — nunca debe bloquear ni poder hacer fallar la operación que la
+// llama, por eso no se espera ni se propaga su error hacia arriba.
+export function syncProductsToExternalCatalogs(companyId: string | undefined, productIds: (string | null | undefined)[]) {
+  const ids = [...new Set(productIds.filter((id): id is string => !!id))];
+  if (!companyId || !ids.length) return;
+  void supabase.functions
+    .invoke("sync-product-to-external", { body: { companyId, productIds: ids } })
+    .catch((error) => {
+      console.warn("[syncProductsToExternalCatalogs] No se pudo sincronizar con Katálogo Digital.", error);
+    });
+}
+
 export async function setBankMovementReconciled(movementId: string, reconciled: boolean) {
   const { error } = await (supabase as any)
     .from("bank_movements")
@@ -1691,24 +2080,22 @@ export async function deleteBankMovement(movementId: string) {
 export async function closeCashSession(
   _session: DemoSession,
   sessionId: string,
-  _expectedAmount: number,
-  realAmount: number,
+  realAmounts: { method: string; real: number }[],
 ) {
-  // The server recomputes expected = opening + cash movements + cash sales of the shift
-  // and only closes sessions that are still open (race-safe).
-  const { data, error } = await supabase.rpc("close_cash_session", {
+  // The server recomputes, PER forma de pago, expected = (opening + cash
+  // movements + sales of that method since the shift opened) and only
+  // closes sessions that are still open (race-safe).
+  const { data, error } = await (supabase as any).rpc("close_cash_session", {
     p_session_id: sessionId,
-    p_real_amount: realAmount,
+    p_real_amounts: realAmounts.map((r) => ({ method: r.method, real: r.real })),
   });
   if (error) throw error;
   return data as {
     session_id: string;
-    opening_amount: number;
-    movements: number;
-    cash_sales: number;
     expected_amount: number;
     real_amount: number;
     difference: number;
+    by_method: { method: string; expected: number; real: number; difference: number }[];
   };
 }
 
@@ -1890,6 +2277,50 @@ export async function setPosReorderEnabled(companyId: string, enabled: boolean) 
 // orden deseado — la posición en el arreglo se guarda como sort_order.
 export async function reorderProducts(orderedIds: string[]) {
   const { error } = await (supabase as any).rpc("reorder_products", { p_ids: orderedIds });
+  if (error) throw error;
+}
+
+// Métodos de pago activos/desactivados y personalizados: se guardaban solo en
+// localStorage (por eso un dispositivo nuevo no los veía y había que
+// reconfigurarlos). Esto los sincroniza en la empresa.
+export async function fetchPaymentMethodSettings(companyId?: string): Promise<unknown | null> {
+  if (!companyId) return null;
+  const { data, error } = await (supabase as any)
+    .from("companies")
+    .select("payment_methods_settings")
+    .eq("id", companyId)
+    .maybeSingle();
+  if (error) throw error;
+  return data?.payment_methods_settings ?? null;
+}
+
+export async function savePaymentMethodSettings(companyId: string, settings: unknown) {
+  const { error } = await (supabase as any)
+    .from("companies")
+    .update({ payment_methods_settings: settings, updated_at: new Date().toISOString() })
+    .eq("id", companyId);
+  if (error) throw error;
+}
+
+// Fuente de la tasa de cambio (BCV Dólar/Euro o manual) y su valor: se
+// guardaba solo en localStorage, por eso otro dispositivo no veía los montos
+// en Bs que configuró el dueño. Mismo patrón que los métodos de pago.
+export async function fetchExchangeRateSettings(companyId?: string): Promise<unknown | null> {
+  if (!companyId) return null;
+  const { data, error } = await (supabase as any)
+    .from("companies")
+    .select("exchange_rate_settings")
+    .eq("id", companyId)
+    .maybeSingle();
+  if (error) throw error;
+  return data?.exchange_rate_settings ?? null;
+}
+
+export async function saveExchangeRateSettings(companyId: string, settings: unknown) {
+  const { error } = await (supabase as any)
+    .from("companies")
+    .update({ exchange_rate_settings: settings, updated_at: new Date().toISOString() })
+    .eq("id", companyId);
   if (error) throw error;
 }
 
@@ -2134,7 +2565,9 @@ export async function setLocationActive(locationId: string, isActive: boolean) {
 export function buildDashboardData(catalog: CompanyCatalog, sales: Sale[]): DashboardData {
   const today = localDateKey(new Date());
   const month = today.slice(0, 7);
-  const lowStock = catalog.products.filter((product) => product.stock > 0 && product.stock < 10);
+  const lowStock = catalog.products.filter(
+    (product) => !product.isService && product.stock > 0 && product.stock < 10,
+  );
   const productById = new Map(catalog.products.map((product) => [product.id, product]));
 
   const totalToday = sales
@@ -2392,6 +2825,47 @@ export interface CreatePurchaseInput {
   items: PurchaseItemInput[];
 }
 
+export interface PurchaseItemDetail {
+  id: string;
+  productName: string;
+  variantLabel: string | null;
+  qty: number;
+  unitCost: number;
+  total: number;
+}
+
+// Detalle (que se compro) de una compra puntual — se pide al abrir su fila en
+// /compras, no en la lista completa (purchase_items no guarda el nombre del
+// producto, asi que hace falta el join con products/product_variants).
+export async function fetchPurchaseItems(purchaseId: string): Promise<PurchaseItemDetail[]> {
+  const { data, error } = await supabase
+    .from("purchase_items")
+    .select(
+      "id, qty, unit_cost, total, products(name), product_variants(attributes)",
+    )
+    .eq("purchase_id", purchaseId);
+  if (error) throw error;
+  return ((data ?? []) as unknown as Array<{
+    id: string;
+    qty: number | string;
+    unit_cost: number | string;
+    total: number | string;
+    products: { name: string } | null;
+    product_variants: { attributes: Record<string, string> } | null;
+  }>).map((row) => ({
+    id: row.id,
+    productName: row.products?.name ?? "Producto eliminado",
+    variantLabel: row.product_variants?.attributes
+      ? Object.entries(row.product_variants.attributes)
+          .map(([key, value]) => `${key} ${value}`)
+          .join(" / ")
+      : null,
+    qty: toNumber(row.qty),
+    unitCost: toNumber(row.unit_cost),
+    total: toNumber(row.total),
+  }));
+}
+
 export async function fetchPurchases(companyId?: string): Promise<Purchase[]> {
   const query = supabase
     .from("purchases")
@@ -2443,6 +2917,7 @@ export async function createPurchase(session: DemoSession, input: CreatePurchase
     })),
   });
   if (error) throw error;
+  syncProductsToExternalCatalogs(session.companyId, items.map((item) => item.productId));
   return data as string;
 }
 
@@ -2481,6 +2956,8 @@ export interface Order {
   total: number;
   saleId: string | null;
   createdBy: string | null;
+  /** Sucursal donde se originó el pedido, para sugerir la cuenta bancaria correcta al facturar. */
+  locationId: string | null;
   items: OrderItem[];
 }
 
@@ -2500,13 +2977,80 @@ export interface CreateOrderInput {
   items: OrderItemInput[];
 }
 
+export interface OrdersSummary {
+  /** Pedidos que aún no se han completado ni facturado (pending/preparing/ready). */
+  openCount: number;
+  /** El pedido más reciente de la empresa (para detectar si llegó uno nuevo). */
+  latest: { id: string; number: string; customerName: string; createdAt: string } | null;
+  /** Cuántos pedidos se crearon después de `sinceCreatedAt` (si se pasó). */
+  newSinceCount: number;
+}
+
+// Version liviana de fetchOrders (sin items) para el contador del dashboard y
+// el aviso de "pedido nuevo" — se llama por polling, así que no debe traer
+// todo el detalle de cada pedido. `sinceCreatedAt` permite saber cuántos
+// pedidos entraron desde el último que el usuario ya atendió, para que el
+// aviso no pierda de vista los que llegaron entre una revisión y otra.
+export async function fetchOrdersSummary(
+  companyId?: string,
+  sinceCreatedAt?: string | null,
+): Promise<OrdersSummary> {
+  let countQuery = (supabase as any)
+    .from("orders")
+    .select("id", { count: "exact", head: true })
+    .is("deleted_at", null)
+    .in("status", ["pending", "preparing", "ready"]);
+  if (companyId) countQuery = countQuery.eq("company_id", companyId);
+  const { count, error: countError } = await countQuery;
+  if (countError) throw countError;
+
+  let latestQuery = (supabase as any)
+    .from("orders")
+    .select("id, order_number, customer_name, created_at")
+    .is("deleted_at", null)
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (companyId) latestQuery = latestQuery.eq("company_id", companyId);
+  const { data: latestRows, error: latestError } = await latestQuery;
+  if (latestError) throw latestError;
+  const row = latestRows?.[0] as
+    | { id: string; order_number: string; customer_name: string | null; created_at: string }
+    | undefined;
+
+  let newSinceCount = 0;
+  if (sinceCreatedAt) {
+    let newQuery = (supabase as any)
+      .from("orders")
+      .select("id", { count: "exact", head: true })
+      .is("deleted_at", null)
+      .gt("created_at", sinceCreatedAt);
+    if (companyId) newQuery = newQuery.eq("company_id", companyId);
+    const { count: newCount, error: newError } = await newQuery;
+    if (newError) throw newError;
+    newSinceCount = newCount ?? 0;
+  }
+
+  return {
+    openCount: count ?? 0,
+    latest: row
+      ? {
+          id: row.id,
+          number: row.order_number,
+          customerName: row.customer_name?.trim() || "Sin cliente",
+          createdAt: row.created_at,
+        }
+      : null,
+    newSinceCount,
+  };
+}
+
 export async function fetchOrders(companyId?: string): Promise<Order[]> {
   // "orders"/"order_items" are new tables not yet present in the generated
   // Supabase types file; cast like other freshly-added tables (e.g. platform_settings).
   const query = (supabase as any)
     .from("orders")
     .select(
-      "id, order_number, created_at, customer_id, customer_name, status, notes, expected_date, total, sale_id, created_by, order_items(id, product_id, product_variant_id, product_name, variant_label, qty, unit_price, total)",
+      "id, order_number, created_at, customer_id, customer_name, status, notes, expected_date, total, sale_id, created_by, location_id, order_items(id, product_id, product_variant_id, product_name, variant_label, qty, unit_price, total)",
     )
     .is("deleted_at", null)
     .order("created_at", { ascending: false });
@@ -2544,6 +3088,7 @@ export async function fetchOrders(companyId?: string): Promise<Order[]> {
     total: toNumber(row.total),
     saleId: (row.sale_id as string) ?? null,
     createdBy: (row.created_by as string) ?? null,
+    locationId: (row.location_id as string) ?? null,
     items: ((row.order_items ?? []) as Record<string, unknown>[]).map((item) => ({
       id: item.id as string,
       productId: (item.product_id as string) ?? null,
@@ -2555,6 +3100,17 @@ export async function fetchOrders(companyId?: string): Promise<Order[]> {
       total: toNumber(item.total),
     })),
   }));
+}
+
+// Vincula (o cambia) el cliente registrado de un pedido ya creado — útil para
+// pedidos que se crearon como "Sin cliente" (solo nombre en texto) y que
+// luego se quieren facturar a crédito, lo cual exige un cliente real.
+export async function assignOrderCustomer(orderId: string, customerId: string) {
+  const { error } = await (supabase as any)
+    .from("orders")
+    .update({ customer_id: customerId, updated_at: new Date().toISOString() })
+    .eq("id", orderId);
+  if (error) throw error;
 }
 
 export async function createOrder(session: DemoSession, input: CreateOrderInput) {
@@ -2628,6 +3184,8 @@ export async function completeOrderAsSale(
 
   const payload = (typeof data === "object" && data !== null ? data : {}) as { sale_id?: string };
   if (!payload.sale_id) throw new Error("Supabase no devolvió el ID de la venta.");
+
+  syncProductsToExternalCatalogs(options.companyId, order.items.map((item) => item.productId));
 
   return fetchSaleById(payload.sale_id, options.companyId);
 }
@@ -2910,6 +3468,7 @@ export async function createReturn(_session: DemoSession, input: CreateReturnInp
     })) as unknown as Json,
   });
   if (error) throw error;
+  syncProductsToExternalCatalogs(_session.companyId, input.items.map((it) => it.productId));
   return data as string;
 }
 
@@ -3289,26 +3848,71 @@ export async function fetchAllowedSections(userId?: string): Promise<string[] | 
 
 // ---- Backup (export real) ----
 
-export async function buildBackupExport(companyId?: string) {
-  const [catalog, sales] = await Promise.all([
-    fetchCompanyCatalog(companyId),
-    fetchSales(companyId),
-  ]);
+// Backup completo: un volcado crudo (todas las columnas, sin transformar a
+// los tipos de UI) de TODA la información de la empresa, tabla por tabla, en
+// el orden de dependencia correcto para poder restaurarla después (ver
+// restore-company-backup). A propósito NO pasa por los RPC de negocio (que
+// recalculan todo en vivo) — es una foto exacta de lo que hay en cada tabla.
+const BACKUP_TABLES = [
+  "locations",
+  "categories",
+  "units",
+  "customers",
+  "suppliers",
+  "bank_accounts",
+  "external_catalog_links",
+  "profiles",
+  "products",
+  "payment_method_accounts",
+  "profile_locations",
+  "external_product_links",
+  "product_variants",
+  "product_locations",
+  "product_variant_locations",
+  "sales",
+  "purchases",
+  "orders",
+  "returns",
+  "cash_sessions",
+  "sale_items",
+  "purchase_items",
+  "order_items",
+  "return_items",
+  "sale_payments",
+  "cash_movements",
+  "stock_movements",
+  "bank_movements",
+  "promotions",
+  "external_order_receipts",
+] as const;
+
+export async function buildFullBackupExport(companyId: string) {
+  const { data: company, error: companyError } = await supabase
+    .from("companies")
+    .select("*")
+    .eq("id", companyId)
+    .maybeSingle();
+  if (companyError) throw companyError;
+  if (!company) throw new Error("No se encontró la empresa.");
+
+  const results = await Promise.all(
+    BACKUP_TABLES.map(async (table) => {
+      const { data, error } = await (supabase as any).from(table).select("*").eq("company_id", companyId);
+      if (error) throw new Error(`No se pudo leer "${table}": ${error.message}`);
+      return [table, data ?? []] as const;
+    }),
+  );
+
+  const tables = Object.fromEntries(results) as Record<(typeof BACKUP_TABLES)[number], unknown[]>;
+  const counts = Object.fromEntries(results.map(([table, rows]) => [table, rows.length]));
+
   return {
+    version: 1,
     exportedAt: new Date().toISOString(),
-    companyId: companyId ?? null,
-    counts: {
-      products: catalog.products.length,
-      categories: catalog.categories.length,
-      customers: catalog.customers.length,
-      suppliers: catalog.suppliers.length,
-      sales: sales.length,
-    },
-    products: catalog.products,
-    categories: catalog.categories,
-    customers: catalog.customers,
-    suppliers: catalog.suppliers,
-    sales,
+    companyId,
+    company,
+    counts,
+    ...tables,
   };
 }
 

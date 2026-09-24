@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { Lock, Plus, Settings } from "lucide-react";
+import { Copy, Lock, Plus, Settings, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { DemoGuardedButton } from "@/components/demo/DemoGuardedButton";
 import { AppShell } from "@/components/layout/AppShell";
@@ -8,6 +8,13 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -32,13 +39,30 @@ import { initializeSession } from "@/lib/demoAuth";
 import { saveBusinessSettings } from "@/lib/businessSettings";
 import { getAllBusinessProfiles, DEFAULT_BUSINESS_TYPE } from "@/lib/businessProfiles";
 import {
+  deleteExternalCatalogLink,
   fetchCompanyProfile,
+  fetchExternalCatalogLinks,
+  importExternalCatalog,
   mapCompanyToBusinessSettings,
+  setExternalCatalogLinkActive,
   setIvaEnabled,
   setPosReorderEnabled,
   updateCompanySettings,
+  upsertExternalCatalogLink,
   getErrorMessage,
+  type ExternalCatalogLink,
+  type ExternalCatalogSource,
 } from "@/services/appData";
+
+const EXTERNAL_SOURCE_LABELS: Record<ExternalCatalogSource, string> = {
+  katalogo_digital: "Katálogo Digital",
+  menu_digital: "Menú Digital",
+};
+
+function generateWebhookSecret(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 export const Route = createFileRoute("/configuracion")({ component: Configuracion });
 
@@ -61,6 +85,14 @@ function Configuracion() {
     () => new Set(activeMethods.map((method) => method.id)),
     [activeMethods],
   );
+
+  const [externalLinks, setExternalLinks] = useState<ExternalCatalogLink[]>([]);
+  const [linkFormSource, setLinkFormSource] = useState<ExternalCatalogSource | null>(null);
+  const [linkBusinessId, setLinkBusinessId] = useState("");
+  const [linkSlug, setLinkSlug] = useState("");
+  const [savingLink, setSavingLink] = useState(false);
+  const [revealSecret, setRevealSecret] = useState<string | null>(null);
+  const [importingSource, setImportingSource] = useState<ExternalCatalogSource | null>(null);
 
   // Load the company's real profile (empty fields stay empty; market samples are
   // only used as input placeholders, never as fake values).
@@ -87,6 +119,11 @@ function Configuracion() {
   useEffect(() => {
     if (settings.businessType) setBusinessType(settings.businessType);
   }, [settings.businessType]);
+
+  useEffect(() => {
+    if (!isReady || !session?.companyId) return;
+    void fetchExternalCatalogLinks(session.companyId).then(setExternalLinks).catch(() => {});
+  }, [isReady, session?.companyId]);
 
   useEffect(() => {
     setManualRateInput(exchangeRate.manualRate != null ? String(exchangeRate.manualRate) : "");
@@ -200,6 +237,100 @@ function Configuracion() {
       toast.success(`${method.label} agregado a métodos de cobro.`);
     } catch (error) {
       toast.error(getErrorMessage(error, "No se pudo agregar el método."));
+    }
+  };
+
+  const openLinkForm = (source: ExternalCatalogSource) => {
+    if (isDemo) {
+      blockDemoAction();
+      return;
+    }
+    const existing = externalLinks.find((link) => link.source === source);
+    setLinkFormSource(source);
+    setLinkBusinessId(existing?.externalBusinessId ?? "");
+    setLinkSlug(existing?.externalSlug ?? "");
+  };
+
+  const handleSaveLink = async () => {
+    if (!session || !linkFormSource) return;
+    if (!linkBusinessId.trim()) {
+      toast.error("Ingresa el ID del negocio en Katálogo/Menú Digital.");
+      return;
+    }
+    setSavingLink(true);
+    try {
+      const existing = externalLinks.find((link) => link.source === linkFormSource);
+      const secret = existing?.webhookSecret ?? generateWebhookSecret();
+      const link = await upsertExternalCatalogLink(session, {
+        source: linkFormSource,
+        externalBusinessId: linkBusinessId.trim(),
+        externalSlug: linkSlug.trim() || null,
+        webhookSecret: secret,
+        active: true,
+      });
+      setExternalLinks((prev) => [...prev.filter((l) => l.source !== linkFormSource), link]);
+      setLinkFormSource(null);
+      setRevealSecret(secret);
+      toast.success("Vínculo guardado. Copia el secreto y actívalo del otro lado.");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "No se pudo guardar el vínculo."));
+    } finally {
+      setSavingLink(false);
+    }
+  };
+
+  const handleToggleLinkActive = async (link: ExternalCatalogLink, checked: boolean) => {
+    if (isDemo) {
+      blockDemoAction();
+      return;
+    }
+    try {
+      await setExternalCatalogLinkActive(link.id, checked);
+      setExternalLinks((prev) => prev.map((l) => (l.id === link.id ? { ...l, active: checked } : l)));
+    } catch (error) {
+      toast.error(getErrorMessage(error, "No se pudo actualizar el vínculo."));
+    }
+  };
+
+  const handleDeleteLink = async (link: ExternalCatalogLink) => {
+    if (isDemo) {
+      blockDemoAction();
+      return;
+    }
+    try {
+      await deleteExternalCatalogLink(link.id);
+      setExternalLinks((prev) => prev.filter((l) => l.id !== link.id));
+      toast.success("Vínculo eliminado.");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "No se pudo eliminar el vínculo."));
+    }
+  };
+
+  const handleImportCatalog = async (source: ExternalCatalogSource) => {
+    if (isDemo) {
+      blockDemoAction();
+      return;
+    }
+    setImportingSource(source);
+    try {
+      const result = await importExternalCatalog(source);
+      toast.success(
+        `Importado: ${result.created} producto${result.created === 1 ? "" : "s"} nuevo${result.created === 1 ? "" : "s"}, ${result.matched} ya existían, ${result.alreadyLinked} ya estaban vinculados.`,
+      );
+      if (result.note) toast.info(result.note);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "No se pudo importar el catálogo."));
+    } finally {
+      setImportingSource(null);
+    }
+  };
+
+  const handleCopySecret = async (secret: string) => {
+    try {
+      await navigator.clipboard.writeText(secret);
+      toast.success("Secreto copiado.");
+    } catch {
+      toast.error("No se pudo copiar. Cópialo manualmente.");
     }
   };
 
@@ -450,7 +581,144 @@ function Configuracion() {
             </div>
           </CardContent>
         </Card>
+        <Card className="shadow-card lg:col-span-2">
+          <CardHeader>
+            <CardTitle className="text-base">Integraciones externas</CardTitle>
+            <p className="text-sm text-muted-foreground">
+              Vincula esta empresa con tu Katálogo Digital o Menú Digital: cuando un cliente hace un
+              pedido ahí, entra solo como Pedido acá, sin volver a digitarlo. "Importar productos"
+              trae su catálogo hacia el tuyo para que, al facturar el pedido, se descuente stock real
+              (no sincroniza inventario en ambos sentidos todavía).
+            </p>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {(Object.keys(EXTERNAL_SOURCE_LABELS) as ExternalCatalogSource[]).map((source) => {
+              const link = externalLinks.find((l) => l.source === source);
+              return (
+                <div key={source} className="rounded-md border p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-medium">{EXTERNAL_SOURCE_LABELS[source]}</p>
+                      {link ? (
+                        <p className="text-xs text-muted-foreground">
+                          ID del negocio: <span className="font-mono">{link.externalBusinessId}</span>
+                          {link.externalSlug ? ` · slug: ${link.externalSlug}` : ""}
+                        </p>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">Sin vincular.</p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {link && (
+                        <>
+                          <Switch
+                            checked={link.active}
+                            onCheckedChange={(checked) => handleToggleLinkActive(link, checked)}
+                          />
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            title="Copiar secreto"
+                            onClick={() => handleCopySecret(link.webhookSecret)}
+                          >
+                            <Copy className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            title="Eliminar vínculo"
+                            onClick={() => handleDeleteLink(link)}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                          <DemoGuardedButton
+                            size="sm"
+                            variant="outline"
+                            disabled={importingSource === source}
+                            onAllowedClick={() => handleImportCatalog(source)}
+                          >
+                            {importingSource === source ? "Importando..." : "Importar productos"}
+                          </DemoGuardedButton>
+                        </>
+                      )}
+                      <DemoGuardedButton
+                        size="sm"
+                        variant="outline"
+                        onAllowedClick={() => openLinkForm(source)}
+                      >
+                        {link ? "Editar" : "Vincular"}
+                      </DemoGuardedButton>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            <p className="text-xs text-muted-foreground">
+              El ID del negocio lo encuentras en el panel superadmin de Katálogo/Menú Digital. Después
+              de guardar, copia el secreto generado y actívalo del otro lado con ese mismo valor.
+            </p>
+          </CardContent>
+        </Card>
       </div>
+
+      <Dialog open={!!linkFormSource} onOpenChange={(open) => !open && setLinkFormSource(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              Vincular con {linkFormSource ? EXTERNAL_SOURCE_LABELS[linkFormSource] : ""}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <Label>ID del negocio</Label>
+              <Input
+                value={linkBusinessId}
+                onChange={(event) => setLinkBusinessId(event.target.value)}
+                placeholder="Ej. r1"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label>Slug (opcional, para referencia)</Label>
+              <Input
+                value={linkSlug}
+                onChange={(event) => setLinkSlug(event.target.value)}
+                placeholder="Ej. katalog-digital"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setLinkFormSource(null)}>
+              Cancelar
+            </Button>
+            <Button variant="brand" disabled={savingLink} onClick={handleSaveLink}>
+              {savingLink ? "Guardando..." : "Guardar"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!revealSecret} onOpenChange={(open) => !open && setRevealSecret(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Secreto del vínculo</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Cópialo y actívalo del otro lado (Katálogo/Menú Digital) con este mismo valor. No vuelve a
+            mostrarse aquí de forma destacada, pero puedes copiarlo de nuevo desde la lista.
+          </p>
+          <div className="flex gap-2">
+            <Input readOnly value={revealSecret ?? ""} className="font-mono text-xs" />
+            <Button variant="outline" onClick={() => revealSecret && handleCopySecret(revealSecret)}>
+              <Copy className="mr-1 h-4 w-4" /> Copiar
+            </Button>
+          </div>
+          <DialogFooter>
+            <Button variant="brand" onClick={() => setRevealSecret(null)}>
+              Listo
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </AppShell>
   );
 }

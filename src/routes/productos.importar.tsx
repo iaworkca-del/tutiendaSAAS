@@ -33,10 +33,12 @@ import { parseInventoryRows, type ParsedProduct, type ParseResult } from "@/lib/
 import {
   createCategory,
   createProduct,
+  updateProduct,
   syncProductVariants,
   getErrorMessage,
   type ProductLocationStock,
 } from "@/services/appData";
+import type { Product } from "@/types";
 
 export const Route = createFileRoute("/productos/importar")({ component: ImportarInventario });
 
@@ -64,17 +66,16 @@ function ImportarInventario() {
   const [locationMap, setLocationMap] = useState<Record<string, string>>({});
   const [marginPercent, setMarginPercent] = useState("30");
   const [progress, setProgress] = useState({ done: 0, total: 0 });
-  const [summary, setSummary] = useState({ created: 0, skipped: 0 });
+  const [summary, setSummary] = useState({ created: 0, updated: 0 });
 
-  const existingBarcodes = useMemo(
-    () =>
-      new Set(
-        products
-          .map((p) => p.barcode?.trim().toLowerCase())
-          .filter((b): b is string => Boolean(b)),
-      ),
-    [products],
-  );
+  const productByBarcode = useMemo(() => {
+    const map = new Map<string, Product>();
+    for (const p of products) {
+      const key = p.barcode?.trim().toLowerCase();
+      if (key) map.set(key, p);
+    }
+    return map;
+  }, [products]);
 
   const activeLocations = useMemo(() => locations.filter((l) => l.isActive !== false), [locations]);
 
@@ -127,20 +128,28 @@ function ImportarInventario() {
   const margin = Number(marginPercent) || 0;
   const withComputed = useMemo(
     () =>
-      (result?.products ?? []).map((p) => ({
-        product: p,
-        price: round2(p.cost * (1 + margin / 100)),
-        stock: Object.entries(p.locationStock).reduce((sum, [col, qty]) => {
-          const target = locationMap[col];
-          return target && target !== SKIP ? sum + qty : sum;
-        }, 0),
-        exists: p.barcode ? existingBarcodes.has(p.barcode.trim().toLowerCase()) : false,
-      })),
-    [result, margin, locationMap, existingBarcodes],
+      (result?.products ?? []).map((p) => {
+        const existingProduct = p.barcode
+          ? (productByBarcode.get(p.barcode.trim().toLowerCase()) ?? null)
+          : null;
+        return {
+          product: p,
+          // El archivo trae precio propio: se usa tal cual. Si no, se calcula
+          // por margen sobre el costo (comportamiento de siempre).
+          price: p.price ?? round2(p.cost * (1 + margin / 100)),
+          stock: Object.entries(p.locationStock).reduce((sum, [col, qty]) => {
+            const target = locationMap[col];
+            return target && target !== SKIP ? sum + qty : sum;
+          }, 0),
+          exists: existingProduct !== null,
+          existingProduct,
+        };
+      }),
+    [result, margin, locationMap, productByBarcode],
   );
 
-  const toImportCount = withComputed.filter((p) => !p.exists).length;
-  const skipCount = withComputed.length - toImportCount;
+  const toCreateCount = withComputed.filter((p) => !p.exists).length;
+  const toUpdateCount = withComputed.length - toCreateCount;
 
   const handleImport = async () => {
     if (isDemo) {
@@ -148,16 +157,16 @@ function ImportarInventario() {
       return;
     }
     if (!session || !result) return;
-    const toImport = withComputed.filter((p) => !p.exists);
     setStep("importing");
-    setProgress({ done: 0, total: toImport.length });
+    setProgress({ done: 0, total: withComputed.length });
 
     const categoryCache = new Map<string, string>(
       categories.map((c) => [c.name.trim().toLowerCase(), c.id]),
     );
     let created = 0;
+    let updated = 0;
 
-    for (const entry of toImport) {
+    for (const entry of withComputed) {
       const p: ParsedProduct = entry.product;
       try {
         let categoryId: string | undefined;
@@ -170,7 +179,29 @@ function ImportarInventario() {
           }
         }
 
-        if (p.variants.length === 0) {
+        if (entry.existingProduct) {
+          // Ya existe (mismo SKU): actualiza costo, unidad y cantidad —
+          // nombre, precio, categoría y proveedor se dejan como están en Tu
+          // Tienda para no pisar ajustes que ya hayan hecho ahí.
+          const existing = entry.existingProduct;
+          await updateProduct(
+            existing.id,
+            {
+              name: existing.name,
+              barcode: existing.barcode || undefined,
+              categoryId: existing.categoryId,
+              supplierId: existing.supplierId,
+              cost: p.cost,
+              price: existing.price,
+              stock: 0,
+              unit: p.unit || existing.unit,
+              priceIncludesTax: existing.priceIncludesTax,
+              locations: buildLocations(p.locationStock),
+            },
+            session.companyId,
+          );
+          updated += 1;
+        } else if (p.variants.length === 0) {
           await createProduct(session, {
             name: p.name,
             barcode: p.barcode || undefined,
@@ -181,6 +212,7 @@ function ImportarInventario() {
             unit: p.unit || "und",
             locations: buildLocations(p.locationStock),
           });
+          created += 1;
         } else {
           const productId = await createProduct(session, {
             name: p.name,
@@ -197,15 +229,15 @@ function ImportarInventario() {
               locations: buildLocations(v.locationStock),
             }))
           ));
+          created += 1;
         }
-        created += 1;
       } catch (error) {
         toast.error(`"${p.name}": ${getErrorMessage(error, "no se pudo importar.")}`);
       }
       setProgress((prev) => ({ ...prev, done: prev.done + 1 }));
     }
 
-    setSummary({ created, skipped: skipCount });
+    setSummary({ created, updated });
     await reload();
     setStep("done");
   };
@@ -230,7 +262,9 @@ function ImportarInventario() {
               <p className="mt-3 font-medium">Haz clic para elegir tu archivo</p>
               <p className="mt-1 text-xs text-muted-foreground">
                 Formato soportado: exportación de inventario con columnas Tipo, Nombre, SKU,
-                Categoría, Costo unitario, Unidad, Cantidad y una columna por sucursal.
+                Categoría, Costo unitario, Precio de venta (opcional), Unidad, Cantidad y una
+                columna por sucursal. Si un producto ya existe (mismo SKU), se le actualiza el
+                costo, la unidad y la cantidad.
               </p>
               <input
                 ref={fileInputRef}
@@ -306,15 +340,17 @@ function ImportarInventario() {
                   onChange={(event) => setMarginPercent(event.target.value)}
                 />
                 <p className="text-xs text-muted-foreground">
-                  El archivo no trae precio de venta, solo costo. Precio = costo + este % (puedes
-                  editar cada producto después).
+                  Solo se usa para los productos que no traigan su propio precio de venta en el
+                  archivo: Precio = costo + este % (puedes editar cada producto después).
                 </p>
               </div>
 
               <div className="flex flex-wrap gap-2 text-sm">
-                <Badge variant="success">{toImportCount} se crearán</Badge>
-                {skipCount > 0 && (
-                  <Badge variant="warm">{skipCount} ya existen (mismo SKU) — se omitirán</Badge>
+                <Badge variant="success">{toCreateCount} se crearán</Badge>
+                {toUpdateCount > 0 && (
+                  <Badge variant="warm">
+                    {toUpdateCount} ya existen (mismo SKU) — se actualizará costo, unidad y cantidad
+                  </Badge>
                 )}
               </div>
 
@@ -367,8 +403,8 @@ function ImportarInventario() {
                 <Button variant="outline" onClick={() => setStep("upload")}>
                   Elegir otro archivo
                 </Button>
-                <Button variant="brand" disabled={toImportCount === 0} onClick={handleImport}>
-                  Importar {toImportCount} producto{toImportCount === 1 ? "" : "s"}
+                <Button variant="brand" disabled={withComputed.length === 0} onClick={handleImport}>
+                  Importar {withComputed.length} producto{withComputed.length === 1 ? "" : "s"}
                 </Button>
               </div>
             </CardContent>
@@ -400,10 +436,10 @@ function ImportarInventario() {
             <CheckCircle2 className="mx-auto h-12 w-12 text-green-600" />
             <p className="text-lg font-semibold">¡Importación completada!</p>
             <p className="text-sm text-muted-foreground">
-              {summary.created} producto{summary.created === 1 ? "" : "s"} creado
-              {summary.created === 1 ? "" : "s"}
-              {summary.skipped > 0
-                ? `, ${summary.skipped} omitido${summary.skipped === 1 ? "" : "s"} por SKU repetido.`
+              {summary.created} producto{summary.created === 1 ? "" : "s"} nuevo
+              {summary.created === 1 ? "" : "s"} creado{summary.created === 1 ? "" : "s"}
+              {summary.updated > 0
+                ? `, ${summary.updated} actualizado${summary.updated === 1 ? "" : "s"} (costo, unidad y cantidad).`
                 : "."}
             </p>
             <div className="flex justify-center gap-2">

@@ -1,10 +1,12 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
   BarChart3,
+  Bell,
   Boxes,
+  ClipboardList,
   CreditCard,
   Package,
   Receipt,
@@ -40,11 +42,17 @@ import {
 import { AppShell } from "@/components/layout/AppShell";
 import { ALL_LOCATIONS } from "@/lib/currentLocation";
 import { useCurrentLocation } from "@/hooks/useCurrentLocation";
+import { useDemoSession } from "@/hooks/useDemoSession";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useBusinessSettings } from "@/hooks/useBusinessSettings";
 import { useDashboardData } from "@/hooks/useDashboardData";
 import { DateRangeSelect } from "@/components/reports/DateRangeSelect";
+import { fetchOrdersSummary } from "@/services/appData";
+import { playBellSound } from "@/lib/notificationSound";
+
+// Cada cuánto se revisa si llegó un pedido nuevo (aviso + campanita en el dashboard).
+const NEW_ORDER_POLL_MS = 25_000;
 
 export const Route = createFileRoute("/dashboard")({ component: Dashboard });
 
@@ -125,6 +133,8 @@ function ProgressRow({
 function Dashboard() {
   const { formatMoney, settings } = useBusinessSettings();
   const { currentLocationId } = useCurrentLocation();
+  const { session } = useDemoSession();
+  const navigate = useNavigate();
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const range = useMemo(() => ({ from: from || undefined, to: to || undefined }), [from, to]);
@@ -132,6 +142,85 @@ function Dashboard() {
     currentLocationId === ALL_LOCATIONS ? undefined : (currentLocationId ?? undefined),
     range,
   );
+
+  // Pedidos abiertos (sin completar/facturar) para el cuadro junto a "Ventas hoy".
+  const [openOrdersCount, setOpenOrdersCount] = useState(0);
+  // Aviso de "pedido(s) nuevo(s)" con campanita: revisa por polling (no en
+  // tiempo real) cuántos pedidos entraron desde el último que se atendió.
+  // No desaparece solo — solo se cierra con el botón "Atender pedidos", y si
+  // llega otro pedido mientras sigue sin atenderse, se actualiza el conteo y
+  // vuelve a sonar.
+  const [newOrdersAlert, setNewOrdersAlert] = useState<{
+    count: number;
+    latestNumber: string;
+    latestCustomerName: string;
+  } | null>(null);
+  // El "último atendido" se guarda por su fecha (no su id) en localStorage —
+  // así sobrevive a que el Dashboard se cierre o se navegue a otra pantalla
+  // (ej. crear el pedido desde Pedidos y volver), y de paso permite contar
+  // TODOS los pedidos que entraron desde ahí, no solo el más reciente.
+  const storageKey = session?.companyId ? `dashboard-last-attended-order-at:${session.companyId}` : null;
+
+  const checkOrders = useCallback(async () => {
+    if (!session?.companyId || !storageKey) return;
+    try {
+      let ackAt: string | null = null;
+      try {
+        ackAt = window.localStorage.getItem(storageKey);
+      } catch {
+        // Sin localStorage (privado/bloqueado): sigue funcionando, solo sin
+        // recordar entre visitas — cada carga toma la base actual.
+      }
+
+      const summary = await fetchOrdersSummary(session.companyId, ackAt);
+      setOpenOrdersCount(summary.openCount);
+      if (!summary.latest) return;
+
+      if (ackAt === null) {
+        // Primera vez que se revisa en este navegador: establece la base sin
+        // avisar de pedidos que ya existían de antes.
+        try {
+          window.localStorage.setItem(storageKey, summary.latest.createdAt);
+        } catch {
+          // ignorar
+        }
+        return;
+      }
+
+      if (summary.newSinceCount > 0) {
+        setNewOrdersAlert((prev) => {
+          if (prev && prev.count === summary.newSinceCount) return prev;
+          // El conteo subió (o es la primera vez que se muestra): suena de nuevo.
+          playBellSound();
+          return {
+            count: summary.newSinceCount,
+            latestNumber: summary.latest!.number,
+            latestCustomerName: summary.latest!.customerName,
+          };
+        });
+      }
+    } catch {
+      // Silencioso: si falla una revisión, se reintenta en el siguiente ciclo.
+    }
+  }, [session?.companyId, storageKey]);
+
+  useEffect(() => {
+    void checkOrders();
+    const interval = window.setInterval(() => void checkOrders(), NEW_ORDER_POLL_MS);
+    return () => window.clearInterval(interval);
+  }, [checkOrders]);
+
+  const handleAttendOrder = () => {
+    if (storageKey) {
+      try {
+        window.localStorage.setItem(storageKey, new Date().toISOString());
+      } catch {
+        // ignorar
+      }
+    }
+    setNewOrdersAlert(null);
+    void navigate({ to: "/pedidos" });
+  };
   const timeline = data.salesLast7Days.length ? data.salesLast7Days : EMPTY_TIMELINE;
   const byCategory = data.salesByCategory.length ? data.salesByCategory : EMPTY_CHART;
   const byMethod = data.salesByMethod.length ? data.salesByMethod : EMPTY_CHART;
@@ -161,6 +250,12 @@ function Dashboard() {
               </Link>
             </Button>
             <Button asChild variant="outline">
+              <Link to="/pedidos">
+                <ClipboardList className="h-4 w-4" />
+                Pedidos
+              </Link>
+            </Button>
+            <Button asChild variant="outline">
               <Link to="/reportes">
                 <BarChart3 className="h-4 w-4" />
                 Reportes
@@ -179,6 +274,33 @@ function Dashboard() {
         {error && source === "demo-fallback" && (
           <div className="rounded-2xl border border-primary/20 bg-card/70 px-3 py-2 text-sm text-foreground">
             No se pudo leer Supabase todavía. Mostrando datos de prueba.
+          </div>
+        )}
+
+        {newOrdersAlert && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300/60 bg-amber-50 px-4 py-3 text-amber-900 shadow-sm dark:border-amber-400/30 dark:bg-amber-950/40 dark:text-amber-100">
+            <div className="flex items-center gap-3">
+              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-amber-400/20 text-amber-700 dark:text-amber-200">
+                <Bell className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="text-sm font-bold">
+                  {newOrdersAlert.count === 1
+                    ? "¡Nuevo pedido recibido!"
+                    : `¡${newOrdersAlert.count} pedidos nuevos sin atender!`}
+                </p>
+                <p className="text-xs opacity-80">
+                  Último: {newOrdersAlert.latestNumber} · {newOrdersAlert.latestCustomerName}
+                </p>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              className="bg-amber-600 text-white hover:bg-amber-700"
+              onClick={handleAttendOrder}
+            >
+              Atender pedido{newOrdersAlert.count > 1 ? "s" : ""}
+            </Button>
           </div>
         )}
 
@@ -242,12 +364,18 @@ function Dashboard() {
               </CardContent>
             </Card>
 
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
               <MetricCard
                 icon={Receipt}
                 label="Ventas hoy"
                 value={formatMoney(data.totalToday)}
                 hint={`${data.salesTodayCount} comprobantes`}
+              />
+              <MetricCard
+                icon={ClipboardList}
+                label="Pedidos por atención"
+                value={openOrdersCount}
+                tone="bg-amber-100/70 text-amber-700"
               />
               <MetricCard
                 icon={Wallet}

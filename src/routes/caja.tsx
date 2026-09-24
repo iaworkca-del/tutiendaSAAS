@@ -38,8 +38,10 @@ import { useBusinessSettings } from "@/hooks/useBusinessSettings";
 import { useCurrentLocation } from "@/hooks/useCurrentLocation";
 import { ALL_LOCATIONS } from "@/lib/currentLocation";
 import { useDemoSession } from "@/hooks/useDemoSession";
+import { useExchangeRate } from "@/hooks/useExchangeRate";
 import { useSales } from "@/hooks/useSales";
 import { blockDemoAction } from "@/lib/demoMode";
+import { convertToSecondaryAmount, formatSecondaryAmount } from "@/lib/exchangeRate";
 import {
   closeCashSession,
   createCashMovement,
@@ -67,6 +69,7 @@ const DEMO_SESSION: CashSession = {
   difference: null,
   openedBy: null,
   closedBy: null,
+  byMethod: [],
 };
 const DEMO_MOVEMENTS: CashMovement[] = [
   {
@@ -97,6 +100,7 @@ const DEMO_CLOSINGS: CashSession[] = [
     difference: 0,
     openedBy: null,
     closedBy: null,
+    byMethod: [],
   },
   {
     id: "CJ-0010",
@@ -109,6 +113,7 @@ const DEMO_CLOSINGS: CashSession[] = [
     difference: -1.5,
     openedBy: null,
     closedBy: null,
+    byMethod: [],
   },
 ];
 
@@ -147,7 +152,7 @@ function Caja() {
   const [movAmount, setMovAmount] = useState("");
 
   const [closeDialog, setCloseDialog] = useState(false);
-  const [realAmount, setRealAmount] = useState("");
+  const [realByMethod, setRealByMethod] = useState<Record<string, string>>({});
 
   const load = async () => {
     setIsLoading(true);
@@ -178,19 +183,50 @@ function Caja() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.companyId, cajaLocationId]);
 
-  // Ventas en efectivo del TURNO: solo las hechas desde que se abrió la caja
-  // (compara la marca de tiempo exacta de la venta con la hora de apertura).
-  const cashSales = useMemo(() => {
-    if (!openSession) return 0;
+  const exchangeRate = useExchangeRate();
+  const showSecondary = settings.countryCode === "VE" && exchangeRate.rate != null;
+  const secondaryFor = (amount: number) => {
+    if (!showSecondary) return null;
+    return convertToSecondaryAmount(amount, settings.currencyCode, exchangeRate.rate as number, exchangeRate.currencyLabel);
+  };
+
+  // Ventas del TURNO por forma de pago: solo las hechas desde que se abrió la
+  // caja (compara la marca de tiempo exacta de la venta con la hora de
+  // apertura). El "esperado" ya no es solo efectivo: suma TODAS las formas
+  // de pago usadas en el turno — el monto inicial y los ingresos/egresos
+  // manuales siguen siendo ajustes solo al efectivo físico.
+  const salesByMethod = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!openSession) return map;
     const openedAt = openSession.openedAt;
-    return sales
-      .filter((sale) => sale.method === "Efectivo" && (sale.createdAt ?? sale.date) >= openedAt)
-      .reduce((sum, sale) => sum + sale.total, 0);
+    for (const sale of sales) {
+      if ((sale.createdAt ?? sale.date) < openedAt) continue;
+      map.set(sale.method, (map.get(sale.method) ?? 0) + sale.total);
+    }
+    return map;
   }, [sales, openSession]);
 
   const ingresos = movements.filter((m) => m.amount > 0).reduce((s, m) => s + m.amount, 0);
   const egresos = movements.filter((m) => m.amount < 0).reduce((s, m) => s + m.amount, 0); // negative
-  const expected = (openSession?.openingAmount ?? 0) + cashSales + ingresos + egresos;
+
+  // "Efectivo" siempre aparece primero (tiene el fondo inicial + movimientos
+  // manuales), luego el resto de formas de pago que tuvieron ventas en el turno.
+  const methodBreakdown = useMemo(() => {
+    const rows: { method: string; expected: number }[] = [];
+    const cashSales = salesByMethod.get("Efectivo") ?? 0;
+    rows.push({
+      method: "Efectivo",
+      expected: (openSession?.openingAmount ?? 0) + cashSales + ingresos + egresos,
+    });
+    for (const [method, total] of salesByMethod) {
+      if (method === "Efectivo") continue;
+      rows.push({ method, expected: total });
+    }
+    return rows;
+  }, [salesByMethod, openSession, ingresos, egresos]);
+
+  const cashSales = salesByMethod.get("Efectivo") ?? 0;
+  const expected = methodBreakdown.reduce((sum, row) => sum + row.expected, 0);
 
   // In demo (or on read error) show a read-only preview so it never looks empty.
   const preview = isDemo || loadError;
@@ -201,6 +237,22 @@ function Caja() {
   const ingresosView = preview ? 0 : ingresos;
   const egresosView = preview ? -15 : egresos;
   const expectedView = preview ? 505.5 : expected;
+  const methodBreakdownView = preview
+    ? [
+        { method: "Efectivo", expected: 320.5 },
+        { method: "Pago Móvil", expected: 150 },
+        { method: "Tarjeta", expected: 35 },
+      ]
+    : methodBreakdown;
+
+  // Solo quien abrió el turno (o un admin) puede cerrarlo — el RPC
+  // close_cash_session ya lo exige del lado del servidor, esto solo evita
+  // el intento (y explica por qué) desde la UI.
+  const canCloseSession =
+    preview ||
+    !sessionView?.openedBy ||
+    sessionView.openedBy === session?.userId ||
+    role === "admin";
 
   const fmtTime = (iso: string) => {
     try {
@@ -266,14 +318,29 @@ function Caja() {
     }
   };
 
+  // Al abrir el diálogo, cada forma de pago arranca precargada con su monto
+  // esperado (si el cajero no toca nada, cierra sin diferencias); solo edita
+  // las que de verdad tengan una diferencia real.
+  const openCloseDialog = () => {
+    if (isDemo) return blockDemoAction();
+    const initial: Record<string, string> = {};
+    for (const row of methodBreakdown) initial[row.method] = String(row.expected);
+    setRealByMethod(initial);
+    setCloseDialog(true);
+  };
+
   const handleClose = async () => {
     if (isDemo) return blockDemoAction();
     if (!session || !openSession) return;
     setBusy(true);
     try {
-      await closeCashSession(session, openSession.id, expected, Number(realAmount) || 0);
+      const realAmounts = methodBreakdown.map((row) => ({
+        method: row.method,
+        real: Number(realByMethod[row.method]) || 0,
+      }));
+      await closeCashSession(session, openSession.id, realAmounts);
       setCloseDialog(false);
-      setRealAmount("");
+      setRealByMethod({});
       toast.success("Caja cerrada.");
       await load();
     } catch (error) {
@@ -283,7 +350,11 @@ function Caja() {
     }
   };
 
-  const realPreview = (Number(realAmount) || 0) - expected;
+  const realTotal = methodBreakdown.reduce(
+    (sum, row) => sum + (Number(realByMethod[row.method]) || 0),
+    0,
+  );
+  const realPreview = realTotal - expected;
 
   // Sin sucursal concreta (admin con "Todas las tiendas") no hay caja que abrir:
   // se pide elegir una en el selector de arriba.
@@ -349,8 +420,13 @@ function Caja() {
               <Banknote className="h-5 w-5" />
             </span>
             <div>
-              <p className="text-xs text-muted-foreground">Esperado en caja</p>
+              <p className="text-xs text-muted-foreground">Esperado (todas las formas de pago)</p>
               <p className="text-2xl font-black tabular-nums">{formatMoney(expectedView)}</p>
+              {secondaryFor(expectedView) && (
+                <p className="text-xs text-muted-foreground">
+                  {formatSecondaryAmount(secondaryFor(expectedView))}
+                </p>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -389,12 +465,17 @@ function Caja() {
             {sessionView ? (
               <>
                 <div className="space-y-1.5 rounded-2xl border border-border/70 p-3 text-sm">
-                  <Row label="Apertura" value={formatMoney(sessionView.openingAmount)} />
+                  <Row label="Apertura (efectivo)" value={formatMoney(sessionView.openingAmount)} />
                   <Row label="Ventas efectivo" value={formatMoney(cashSalesView)} />
                   <Row label="Ingresos" value={formatMoney(ingresosView)} />
                   <Row label="Egresos" value={formatMoney(egresosView)} />
+                  {methodBreakdownView
+                    .filter((row) => row.method !== "Efectivo")
+                    .map((row) => (
+                      <Row key={row.method} label={`Ventas ${row.method}`} value={formatMoney(row.expected)} />
+                    ))}
                   <div className="mt-1 flex justify-between border-t border-border/60 pt-2 font-bold">
-                    <span>Esperado</span>
+                    <span>Esperado (total)</span>
                     <span className="tabular-nums">{formatMoney(expectedView)}</span>
                   </div>
                 </div>
@@ -415,10 +496,22 @@ function Caja() {
                 <DemoGuardedButton
                   variant="destructive"
                   className="w-full"
-                  onAllowedClick={() => setCloseDialog(true)}
+                  disabled={!canCloseSession}
+                  title={
+                    canCloseSession
+                      ? undefined
+                      : "Solo quien abrió esta caja (o un administrador) puede cerrarla."
+                  }
+                  onAllowedClick={openCloseDialog}
                 >
                   Cerrar caja
                 </DemoGuardedButton>
+                {!canCloseSession && (
+                  <p className="px-1 text-xs text-destructive">
+                    Solo <span className="font-medium">{nameOf(sessionView.openedBy)}</span> (quien
+                    abrió) o un administrador puede cerrar esta caja.
+                  </p>
+                )}
               </>
             ) : (
               <>
@@ -624,31 +717,57 @@ function Caja() {
             <DialogTitle>Cerrar caja (arqueo)</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
+            <p className="text-xs text-muted-foreground">
+              Cada forma de pago viene precargada con su monto esperado — solo ajusta la que tenga
+              una diferencia real (ej. el efectivo contado, o lo que confirmaste en Bancos).
+            </p>
+            {methodBreakdown.map((row) => {
+              const rowReal = Number(realByMethod[row.method]) || 0;
+              const rowDiff = rowReal - row.expected;
+              const secondary = secondaryFor(row.expected);
+              return (
+                <div key={row.method} className="space-y-1 rounded-2xl border border-border/70 p-3">
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="font-medium">{row.method}</span>
+                    <span className="text-xs text-muted-foreground">
+                      Esperado: {formatMoney(row.expected)}
+                      {secondary ? ` · ${formatSecondaryAmount(secondary)}` : ""}
+                    </span>
+                  </div>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0.00"
+                    value={realByMethod[row.method] ?? ""}
+                    onChange={(event) =>
+                      setRealByMethod((prev) => ({ ...prev, [row.method]: event.target.value }))
+                    }
+                  />
+                  {realByMethod[row.method] !== "" && rowDiff !== 0 && (
+                    <p
+                      className={`text-right text-xs font-semibold tabular-nums ${
+                        rowDiff < 0 ? "text-destructive" : "text-primary"
+                      }`}
+                    >
+                      Diferencia: {formatMoney(rowDiff)}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
             <div className="flex justify-between rounded-2xl bg-muted/50 p-3 text-sm">
-              <span className="text-muted-foreground">Esperado en caja</span>
+              <span className="text-muted-foreground">Esperado (total)</span>
               <span className="font-bold tabular-nums">{formatMoney(expected)}</span>
             </div>
-            <div className="space-y-1">
-              <Label>Efectivo real contado</Label>
-              <Input
-                type="number"
-                min="0"
-                step="0.01"
-                placeholder="0.00"
-                value={realAmount}
-                onChange={(event) => setRealAmount(event.target.value)}
-              />
+            <div className="flex justify-between text-sm">
+              <span className="text-muted-foreground">Diferencia total</span>
+              <span
+                className={`font-bold tabular-nums ${realPreview < 0 ? "text-destructive" : "text-primary"}`}
+              >
+                {formatMoney(realPreview)}
+              </span>
             </div>
-            {realAmount !== "" && (
-              <div className="flex justify-between text-sm">
-                <span className="text-muted-foreground">Diferencia</span>
-                <span
-                  className={`font-bold tabular-nums ${realPreview < 0 ? "text-destructive" : "text-primary"}`}
-                >
-                  {formatMoney(realPreview)}
-                </span>
-              </div>
-            )}
           </div>
           <DialogFooter>
             <Button variant="destructive" disabled={busy} onClick={handleClose}>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   buildDemoDashboardData,
   emptyDashboardData,
-  fetchCompanyCatalog,
+  fetchDashboardCatalog,
   fetchLocationStock,
   fetchRecentSales,
   fetchSalesAggregates,
@@ -56,32 +56,29 @@ export function useDashboardData(locationId?: string, range?: DashboardRange) {
         : undefined;
 
       const [catalog, aggregates, recentSales] = await Promise.all([
-        fetchCompanyCatalog(session?.companyId),
+        fetchDashboardCatalog(session?.companyId),
         fetchSalesAggregates(tz, locationId, fromTs, toTs),
         fetchRecentSales(session?.companyId, locationId, 4),
       ]);
 
-      let effectiveCatalog = catalog;
+      let effectiveProducts = catalog.products;
       if (locationId) {
         const stock = await fetchLocationStock(locationId);
-        effectiveCatalog = {
-          ...catalog,
-          products: catalog.products
-            .filter((product) => stock.has(product.id))
-            .map((product) => ({ ...product, stock: stock.get(product.id) ?? 0 })),
-        };
+        effectiveProducts = catalog.products
+          .filter((product) => stock.has(product.id))
+          .map((product) => ({ ...product, stock: stock.get(product.id) ?? 0 }));
       }
 
-      const lowStock = effectiveCatalog.products.filter(
-        (product) => product.stock > 0 && product.stock < 10,
+      const lowStock = effectiveProducts.filter(
+        (product) => !product.isService && product.stock > 0 && product.stock < 10,
       );
 
       setData({
         totalToday: aggregates.totalToday,
         salesTodayCount: aggregates.salesTodayCount,
         totalMonth: aggregates.totalMonth,
-        productsCount: effectiveCatalog.products.length,
-        customersCount: effectiveCatalog.customers.length,
+        productsCount: effectiveProducts.length,
+        customersCount: catalog.customersCount,
         lowStockCount: lowStock.length,
         lowStockProducts: lowStock
           .slice()

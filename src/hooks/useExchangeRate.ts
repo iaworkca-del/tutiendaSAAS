@@ -1,7 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useDemoSession } from "@/hooks/useDemoSession";
 import {
   fetchOfficialRate,
   getExchangeRateSettings,
+  pullExchangeRateSettingsFromServer,
   secondaryCurrencyForSource,
   setExchangeRateSource,
   setManualExchangeRate,
@@ -10,6 +12,7 @@ import {
 } from "@/lib/exchangeRate";
 
 export function useExchangeRate() {
+  const { session, isReady } = useDemoSession();
   const settings = useSyncExternalStore(
     subscribeExchangeRateSettings,
     getExchangeRateSettings,
@@ -18,6 +21,14 @@ export function useExchangeRate() {
   const [liveRate, setLiveRate] = useState<{ rate: number; updatedAt: string } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Trae la tasa configurada en la empresa cada vez que se monta una pantalla
+  // que la usa, para que siempre refleje lo elegido desde cualquier
+  // dispositivo (mismo motivo que useCompanyCatalog/usePaymentMethods).
+  useEffect(() => {
+    if (!isReady || !session?.companyId) return;
+    void pullExchangeRateSettingsFromServer(session.companyId);
+  }, [isReady, session?.companyId]);
 
   useEffect(() => {
     if (settings.source === "manual") {

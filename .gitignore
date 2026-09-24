@@ -34,6 +34,10 @@ dist-ssr
 .wrangler/
 .dev.vars
 
+# Cache local del CLI de Supabase (project ref, versiones, url del pooler) —
+# no es secreto por sí solo pero es estado local de esta máquina, no del código.
+supabase/.temp/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
