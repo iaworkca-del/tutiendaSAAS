@@ -92,24 +92,34 @@ Deno.serve(async (req) => {
     const mimeType = typeof mime_type === "string" && mime_type ? mime_type : "image/jpeg";
     const prompt = PROMPTS[document_type] ?? PROMPTS.factura;
 
-    const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${GEMINI_API_KEY}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                { inline_data: { mime_type: mimeType, data: image_base64 } },
-              ],
-            },
-          ],
-          generationConfig: { responseMimeType: "application/json" },
-        }),
-      },
-    );
+    const callGemini = () =>
+      fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${GEMINI_API_KEY}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: prompt },
+                  { inline_data: { mime_type: mimeType, data: image_base64 } },
+                ],
+              },
+            ],
+            generationConfig: { responseMimeType: "application/json" },
+          }),
+        },
+      );
+
+    // Un reintento si la conexión a Gemini se corta a mitad de camino (no si
+    // Gemini respondió pero con un error real — eso no lo arregla reintentar).
+    let geminiRes: Response;
+    try {
+      geminiRes = await callGemini();
+    } catch {
+      geminiRes = await callGemini();
+    }
 
     if (!geminiRes.ok) {
       const errText = await geminiRes.text().catch(() => "");

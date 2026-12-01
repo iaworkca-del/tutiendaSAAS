@@ -130,6 +130,7 @@ function receiptHtml(
     </div>
     <div class="meta"><span>${escapeHtml(sale.id)}</span><span>${escapeHtml(sale.date)}</span></div>
     <div class="cust">Cliente: ${escapeHtml(sale.customer)}</div>
+    ${sale.notes ? `<div class="cust" style="color:#555">Nota: ${escapeHtml(sale.notes)}</div>` : ""}
     <table class="items">${items}</table>
     <table class="totals">
       <tr><td>Subtotal</td><td class="r">${money(sale.subtotal)}</td></tr>
@@ -252,6 +253,15 @@ export async function buildSaleReceiptPdfBlob(
   y += 5;
   doc.text(`Cliente: ${sale.customer}`, marginX, y);
   y += 4;
+  if (sale.notes) {
+    doc.setFontSize(8);
+    doc.setTextColor(85, 85, 85);
+    const noteLines = doc.splitTextToSize(`Nota: ${sale.notes}`, pageWidth - marginX * 2);
+    doc.text(noteLines, marginX, y);
+    y += noteLines.length * 3.5 + 2;
+    doc.setTextColor(20, 20, 20);
+    doc.setFontSize(9);
+  }
 
   autoTable(doc, {
     startY: y,

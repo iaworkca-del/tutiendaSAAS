@@ -39,6 +39,10 @@ export interface DemoSession {
   ivaEnabled?: boolean;
   /** Permite arrastrar productos para reordenarlos en la cuadrícula del POS (PC). */
   posReorderEnabled?: boolean;
+  /** true si companies.subscription_status es 'suspended'/'expired' o expires_at ya pasó. */
+  subscriptionLocked?: boolean;
+  /** Motivo del bloqueo, para mostrar el mensaje correcto (vencida por fecha vs. suspendida/vencida a mano). */
+  subscriptionLockedReason?: "suspended" | "expired" | null;
 }
 
 export interface Product {
@@ -134,6 +138,8 @@ export interface Sale {
   locationId?: string | null;
   /** N° del pedido que se facturó para generar esta venta, si vino de uno. */
   orderNumber?: string | null;
+  /** Nota/observación (heredada del pedido al facturarlo, si tenía una). */
+  notes?: string | null;
 }
 export interface Purchase {
   id: string;

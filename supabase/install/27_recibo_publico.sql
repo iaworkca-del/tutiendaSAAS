@@ -54,6 +54,7 @@ BEGIN
     'balance_due', v_sale.balance_due,
     'exchange_rate', v_sale.exchange_rate,
     'exchange_rate_currency', v_sale.exchange_rate_currency,
+    'notes', v_sale.notes,
     'items', v_items,
     'company', jsonb_build_object(
       'name', v_company.name,

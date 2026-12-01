@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Banknote, CreditCard, Eye, History, MessageCircle, Upload } from "lucide-react";
+import { Ban, Banknote, CreditCard, Eye, History, MessageCircle, Upload } from "lucide-react";
 import {
   Accordion,
   AccordionContent,
@@ -44,7 +44,7 @@ import { useCompanyCatalog } from "@/hooks/useCompanyCatalog";
 import { useDemoSession } from "@/hooks/useDemoSession";
 import { useExchangeRate } from "@/hooks/useExchangeRate";
 import { usePaymentMethods } from "@/hooks/usePaymentMethods";
-import { blockDemoAction } from "@/lib/demoMode";
+import { blockDemoAction, isReadOnlySession } from "@/lib/demoMode";
 import { buildWhatsAppUrl } from "@/lib/whatsapp";
 import {
   createBankMovement,
@@ -53,6 +53,7 @@ import {
   fetchReceivables,
   fetchSalePayments,
   registerSalePayment,
+  voidSale,
   type BankAccount,
   type PaymentMethodAccount,
   type SalePayment,
@@ -90,6 +91,10 @@ function CuentasPorCobrar() {
   const [paymentMethodAccounts, setPaymentMethodAccounts] = useState<PaymentMethodAccount[]>([]);
   const [bankAccountId, setBankAccountId] = useState("");
   const [abonoReference, setAbonoReference] = useState("");
+  const [voidTarget, setVoidTarget] = useState<Sale | null>(null);
+  const [voidReason, setVoidReason] = useState("");
+  const [isVoiding, setIsVoiding] = useState(false);
+  const canVoidSales = session?.role === "admin";
   const NO_ACCOUNT = "__none__";
   const abonoMethodKind = activeMethods.find((m) => m.label === paymentMethod)?.kind;
   const needsAbonoReference =
@@ -211,6 +216,35 @@ function CuentasPorCobrar() {
       toast.error(getErrorMessage(error, "No se pudo cargar el historial de abonos."));
     } finally {
       setLoadingHistory(false);
+    }
+  };
+
+  const openVoid = (sale: Sale) => {
+    if (isReadOnlySession(session)) {
+      blockDemoAction();
+      return;
+    }
+    setVoidTarget(sale);
+    setVoidReason("");
+  };
+
+  const handleVoid = async () => {
+    if (!voidTarget || !session) return;
+    if (!voidReason.trim()) {
+      toast.error("Describe el motivo de la anulación.");
+      return;
+    }
+    setIsVoiding(true);
+    try {
+      await voidSale(session, voidTarget, voidReason);
+      toast.success(`Venta ${voidTarget.id} anulada.`);
+      setVoidTarget(null);
+      setVoidReason("");
+      await reload();
+    } catch (error) {
+      toast.error(getErrorMessage(error, "No se pudo anular la venta."));
+    } finally {
+      setIsVoiding(false);
     }
   };
 
@@ -345,7 +379,14 @@ function CuentasPorCobrar() {
                         <TableBody>
                           {entry.sales.map((sale) => (
                             <TableRow key={sale.databaseId ?? sale.id}>
-                              <TableCell className="font-mono">{sale.id}</TableCell>
+                              <TableCell className="font-mono">
+                                {sale.id}
+                                {sale.orderNumber && (
+                                  <span className="block font-sans text-xs font-normal text-muted-foreground">
+                                    Pedido {sale.orderNumber}
+                                  </span>
+                                )}
+                              </TableCell>
                               <TableCell>{sale.date}</TableCell>
                               <TableCell className="text-right tabular-nums">
                                 {formatMoney(sale.total)}
@@ -364,6 +405,16 @@ function CuentasPorCobrar() {
                                   <Button size="sm" variant="brand" onClick={() => openPay(sale)}>
                                     <Banknote className="mr-1 h-3 w-3" /> Abonar
                                   </Button>
+                                  {canVoidSales && (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="text-destructive hover:text-destructive"
+                                      onClick={() => openVoid(sale)}
+                                    >
+                                      <Ban className="mr-1 h-3 w-3" /> Anular
+                                    </Button>
+                                  )}
                                 </div>
                               </TableCell>
                             </TableRow>
@@ -415,7 +466,14 @@ function CuentasPorCobrar() {
                 {!isLoading &&
                   sales.map((sale) => (
                     <TableRow key={sale.databaseId ?? sale.id}>
-                      <TableCell className="font-mono">{sale.id}</TableCell>
+                      <TableCell className="font-mono">
+                        {sale.id}
+                        {sale.orderNumber && (
+                          <span className="block font-sans text-xs font-normal text-muted-foreground">
+                            Pedido {sale.orderNumber}
+                          </span>
+                        )}
+                      </TableCell>
                       <TableCell>{sale.date}</TableCell>
                       <TableCell>{sale.customer}</TableCell>
                       <TableCell className="text-right tabular-nums">{formatMoney(sale.total)}</TableCell>
@@ -433,6 +491,16 @@ function CuentasPorCobrar() {
                           <Button size="sm" variant="brand" onClick={() => openPay(sale)}>
                             <Banknote className="mr-1 h-3 w-3" /> Registrar abono
                           </Button>
+                          {canVoidSales && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-destructive hover:text-destructive"
+                              onClick={() => openVoid(sale)}
+                            >
+                              <Ban className="mr-1 h-3 w-3" /> Anular
+                            </Button>
+                          )}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -657,6 +725,36 @@ function CuentasPorCobrar() {
                 </div>
               ))}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!voidTarget} onOpenChange={(open) => !open && setVoidTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Anular venta {voidTarget?.id}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              Se devolverá el stock vendido al inventario y la venta dejará de contar como saldo
+              pendiente, en reportes y en caja. Esta acción no se puede deshacer.
+            </p>
+            <div className="space-y-1">
+              <Label>Motivo</Label>
+              <Textarea
+                value={voidReason}
+                onChange={(event) => setVoidReason(event.target.value)}
+                placeholder="Describe por qué se anula esta venta..."
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setVoidTarget(null)} disabled={isVoiding}>
+              Cancelar
+            </Button>
+            <Button variant="destructive" onClick={handleVoid} disabled={isVoiding || !voidReason.trim()}>
+              {isVoiding ? "Anulando..." : "Anular venta"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </AppShell>

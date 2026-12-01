@@ -39,6 +39,7 @@ import { Route as AdminMetodosPagoRouteImport } from './routes/admin.metodos-pag
 import { Route as AdminPaisesRouteImport } from './routes/admin.paises'
 import { Route as AdminPerfilRouteImport } from './routes/admin.perfil'
 import { Route as AdminPlanesRouteImport } from './routes/admin.planes'
+import { Route as AdminRespaldoRouteImport } from './routes/admin.respaldo'
 import { Route as ComprasIndexRouteImport } from './routes/compras.index'
 import { Route as ComprasNuevaRouteImport } from './routes/compras.nueva'
 import { Route as CuentasporcobrarIndexRouteImport } from './routes/cuentasporcobrar.index'
@@ -207,6 +208,11 @@ const AdminPlanesRoute = AdminPlanesRouteImport.update({
   path: '/admin/planes',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AdminRespaldoRoute = AdminRespaldoRouteImport.update({
+  id: '/admin/respaldo',
+  path: '/admin/respaldo',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ComprasIndexRoute = ComprasIndexRouteImport.update({
   id: '/compras/',
   path: '/compras/',
@@ -315,6 +321,7 @@ export interface FileRoutesByFullPath {
   '/admin/paises': typeof AdminPaisesRoute
   '/admin/perfil': typeof AdminPerfilRoute
   '/admin/planes': typeof AdminPlanesRoute
+  '/admin/respaldo': typeof AdminRespaldoRoute
   '/compras/nueva': typeof ComprasNuevaRoute
   '/cuentasporcobrar/importar': typeof CuentasporcobrarImportarRoute
   '/inventario/kardex': typeof InventarioKardexRoute
@@ -362,6 +369,7 @@ export interface FileRoutesByTo {
   '/admin/paises': typeof AdminPaisesRoute
   '/admin/perfil': typeof AdminPerfilRoute
   '/admin/planes': typeof AdminPlanesRoute
+  '/admin/respaldo': typeof AdminRespaldoRoute
   '/compras/nueva': typeof ComprasNuevaRoute
   '/cuentasporcobrar/importar': typeof CuentasporcobrarImportarRoute
   '/inventario/kardex': typeof InventarioKardexRoute
@@ -410,6 +418,7 @@ export interface FileRoutesById {
   '/admin/paises': typeof AdminPaisesRoute
   '/admin/perfil': typeof AdminPerfilRoute
   '/admin/planes': typeof AdminPlanesRoute
+  '/admin/respaldo': typeof AdminRespaldoRoute
   '/compras/nueva': typeof ComprasNuevaRoute
   '/cuentasporcobrar/importar': typeof CuentasporcobrarImportarRoute
   '/inventario/kardex': typeof InventarioKardexRoute
@@ -459,6 +468,7 @@ export interface FileRouteTypes {
     | '/admin/paises'
     | '/admin/perfil'
     | '/admin/planes'
+    | '/admin/respaldo'
     | '/compras/nueva'
     | '/cuentasporcobrar/importar'
     | '/inventario/kardex'
@@ -506,6 +516,7 @@ export interface FileRouteTypes {
     | '/admin/paises'
     | '/admin/perfil'
     | '/admin/planes'
+    | '/admin/respaldo'
     | '/compras/nueva'
     | '/cuentasporcobrar/importar'
     | '/inventario/kardex'
@@ -553,6 +564,7 @@ export interface FileRouteTypes {
     | '/admin/paises'
     | '/admin/perfil'
     | '/admin/planes'
+    | '/admin/respaldo'
     | '/compras/nueva'
     | '/cuentasporcobrar/importar'
     | '/inventario/kardex'
@@ -601,6 +613,7 @@ export interface RootRouteChildren {
   AdminPaisesRoute: typeof AdminPaisesRoute
   AdminPerfilRoute: typeof AdminPerfilRoute
   AdminPlanesRoute: typeof AdminPlanesRoute
+  AdminRespaldoRoute: typeof AdminRespaldoRoute
   ComprasNuevaRoute: typeof ComprasNuevaRoute
   CuentasporcobrarImportarRoute: typeof CuentasporcobrarImportarRoute
   InventarioKardexRoute: typeof InventarioKardexRoute
@@ -831,6 +844,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminPlanesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/admin/respaldo': {
+      id: '/admin/respaldo'
+      path: '/admin/respaldo'
+      fullPath: '/admin/respaldo'
+      preLoaderRoute: typeof AdminRespaldoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/compras/': {
       id: '/compras/'
       path: '/compras'
@@ -970,6 +990,7 @@ const rootRouteChildren: RootRouteChildren = {
   AdminPaisesRoute: AdminPaisesRoute,
   AdminPerfilRoute: AdminPerfilRoute,
   AdminPlanesRoute: AdminPlanesRoute,
+  AdminRespaldoRoute: AdminRespaldoRoute,
   ComprasNuevaRoute: ComprasNuevaRoute,
   CuentasporcobrarImportarRoute: CuentasporcobrarImportarRoute,
   InventarioKardexRoute: InventarioKardexRoute,

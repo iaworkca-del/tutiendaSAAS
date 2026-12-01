@@ -9,6 +9,7 @@ import {
   LogOut,
   Store,
   CreditCard,
+  Database,
 } from "lucide-react";
 import { logout } from "@/lib/demoAuth";
 import { fetchPlatformBranding } from "@/services/appData";
@@ -41,6 +42,7 @@ const items: Item[] = [
   { to: "/admin/paises", label: "Países / Impuestos", short: "Países", icon: Globe },
   { to: "/admin/planes", label: "Planes", short: "Planes", icon: Layers },
   { to: "/admin/metodos-pago", label: "Métodos de pago", short: "Pagos", icon: CreditCard },
+  { to: "/admin/respaldo", label: "Respaldo Completo", short: "Respaldo", icon: Database },
   { to: "/admin/perfil", label: "Mi Perfil", short: "Perfil", icon: User },
 ];
 
@@ -170,7 +172,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
 
       {/* Mobile bottom navigation */}
       <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-border/60 bg-card/90 pb-safe backdrop-blur-xl lg:hidden">
-        <div className="mx-auto grid max-w-md grid-cols-6 items-end px-2 pt-1.5">
+        <div className="mx-auto grid max-w-md grid-cols-7 items-end px-2 pt-1.5">
           {items.map((it) => {
             const active = isActive(pathname, it);
             return (

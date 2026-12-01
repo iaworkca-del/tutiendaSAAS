@@ -55,12 +55,16 @@ const tipoLabel: Record<string, string> = {
   adjustment: "Ajuste",
   transfer_in: "Transferencia (entra)",
   transfer_out: "Transferencia (sale)",
+  return: "Devolución",
+  void: "Anulación de venta",
 };
 
 const tipoVariant: Record<string, "success" | "warm" | "soft"> = {
   in: "success",
   purchase: "success",
   transfer_in: "success",
+  return: "success",
+  void: "success",
   out: "warm",
   sale: "warm",
   transfer_out: "warm",

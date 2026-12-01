@@ -21,12 +21,63 @@ function json(body: unknown, status = 200) {
   });
 }
 
-// URL base del Worker de cada integración. Katálogo Digital vive en un único
-// Worker compartido por todos sus negocios (se identifican por slug en la
-// ruta); Menú Digital todavía no está desplegado.
+// URL base del Worker de cada integración. Ambos viven en un único Worker
+// compartido por todos sus negocios (se identifican por slug en la ruta).
 const SOURCE_BASE_URL: Record<string, string> = {
   katalogo_digital: "https://katalog-digital.katalogdigital.workers.dev",
+  menu_digital: "https://menu-digital.iaworkca.workers.dev",
 };
+
+// Normaliza la respuesta de cada fuente externa a la misma forma interna
+// ({ categories: [{ name, products: [{ id, name, base_price, track_stock,
+// stock_qty, image_url, variants?, combos? }] }] }) para que el resto de la
+// función (match/crear producto, variantes, link) no necesite saber de dónde
+// vino. Menú Digital solo trackea stock por PLATO completo (no por
+// combinación de variantes, a diferencia de Katálogo Digital) — por eso acá
+// no se le pasan "variants"/"combos": así el producto se importa simple, sin
+// inventar un desglose de stock por variante que no existe en el origen.
+async function fetchExternalCatalog(
+  source: string,
+  baseUrl: string,
+  slug: string,
+): Promise<{ categories: any[] } | { error: string; status: number }> {
+  if (source === "menu_digital") {
+    let res = await fetch(`${baseUrl}/api/${slug}/menu`);
+    if (!res.ok) return { error: `No se pudo leer el catálogo externo (${res.status}).`, status: 502 };
+    let data = await res.json();
+    // Restaurante con 2+ localidades activas: sin "?l=" el menú pide elegir
+    // una (no trae platos). Se usa la primera para no bloquear la importación;
+    // si tiene platos distintos por localidad, el dueño puede volver a correr
+    // "Importar productos" desde Menú Digital eligiendo otra más adelante.
+    if (data?.needsLocation && Array.isArray(data?.locations) && data.locations[0]?.slug) {
+      res = await fetch(`${baseUrl}/api/${slug}/menu?l=${encodeURIComponent(data.locations[0].slug)}`);
+      if (!res.ok) return { error: `No se pudo leer el catálogo externo (${res.status}).`, status: 502 };
+      data = await res.json();
+    }
+    // El endpoint devuelve la lista de categorías bajo la clave "categories"
+    // (cada una ya trae su "dishes"), no "menu" — se verificó contra la
+    // respuesta real de producción.
+    const rawCategories = Array.isArray(data?.categories) ? data.categories : [];
+    return {
+      categories: rawCategories.map((cat: any) => ({
+        name: cat?.name,
+        products: (Array.isArray(cat?.dishes) ? cat.dishes : []).map((dish: any) => ({
+          id: dish?.id,
+          name: dish?.name,
+          base_price: dish?.base_price,
+          track_stock: dish?.track_stock,
+          stock_qty: dish?.stock_qty,
+          image_url: dish?.image_url,
+        })),
+      })),
+    };
+  }
+
+  const res = await fetch(`${baseUrl}/api/${slug}/catalog`);
+  if (!res.ok) return { error: `No se pudo leer el catálogo externo (${res.status}).`, status: 502 };
+  const data = await res.json();
+  return { categories: Array.isArray(data?.categories) ? data.categories : [] };
+}
 
 // Mismo heurístico que usa el propio frontend de Katálogo Digital para
 // distinguir un grupo de elección única (Talla/Color, con stock por
@@ -162,12 +213,9 @@ Deno.serve(async (req) => {
     }
     const slug = link.external_slug || link.external_business_id;
 
-    const catalogRes = await fetch(`${baseUrl}/api/${slug}/catalog`);
-    if (!catalogRes.ok) {
-      return json({ error: `No se pudo leer el catálogo externo (${catalogRes.status}).` }, 502);
-    }
-    const catalogData = await catalogRes.json();
-    const categories = Array.isArray(catalogData?.categories) ? catalogData.categories : [];
+    const catalogResult = await fetchExternalCatalog(source, baseUrl, slug);
+    if ("error" in catalogResult) return json({ error: catalogResult.error }, catalogResult.status);
+    const categories = catalogResult.categories;
 
     // Ubicación donde se carga el stock importado: la primera sucursal activa.
     // Si hay varias, el dueño reparte el stock manualmente desde Inventario —

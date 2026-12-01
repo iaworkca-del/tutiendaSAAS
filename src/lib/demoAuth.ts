@@ -80,6 +80,21 @@ function createSessionFromUser(user: User, profile?: ProfileWithCompany | null):
       ? Boolean((profile as { is_platform_admin?: boolean }).is_platform_admin)
       : undefined;
 
+  // Suscripción suspendida/vencida a mano, o fecha de vencimiento ya pasada:
+  // la empresa queda en solo lectura (ver demoMode.ts). El Super Admin de
+  // plataforma nunca se bloquea así (necesita poder entrar a /admin siempre).
+  const subscriptionStatus = (company as { subscription_status?: string | null } | null)
+    ?.subscription_status;
+  const expiresAt = (company as { expires_at?: string | null } | null)?.expires_at;
+  const expiredByDate = Boolean(expiresAt && expiresAt < new Date().toISOString().slice(0, 10));
+  const subscriptionLockedReason: DemoSession["subscriptionLockedReason"] =
+    subscriptionStatus === "suspended"
+      ? "suspended"
+      : subscriptionStatus === "expired" || expiredByDate
+        ? "expired"
+        : null;
+  const subscriptionLocked = Boolean(subscriptionLockedReason) && !isSuperAdmin;
+
   return {
     userId: user.id,
     companyId: profile?.company_id ?? company?.id ?? (metadata.company_id as string | undefined),
@@ -118,6 +133,8 @@ function createSessionFromUser(user: User, profile?: ProfileWithCompany | null):
     ivaEnabled: (company as { iva_enabled?: boolean | null } | null)?.iva_enabled ?? true,
     posReorderEnabled:
       (company as { pos_reorder_enabled?: boolean | null } | null)?.pos_reorder_enabled ?? false,
+    subscriptionLocked,
+    subscriptionLockedReason,
   };
 }
 

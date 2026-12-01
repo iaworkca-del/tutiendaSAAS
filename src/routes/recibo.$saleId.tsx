@@ -64,6 +64,7 @@ function PublicReceiptPage() {
           exchangeRateCurrency: receipt.exchangeRateCurrency,
           balanceDue: receipt.balanceDue ?? undefined,
           paymentReference: receipt.paymentReference ?? undefined,
+          notes: receipt.notes ?? undefined,
         },
         {
           businessName: receipt.company.name,
@@ -150,6 +151,14 @@ function PublicReceiptPage() {
                     <div className="mt-1 flex justify-between">
                       <span className="text-muted-foreground">Referencia</span>
                       <span className="font-medium text-foreground">{receipt.paymentReference}</span>
+                    </div>
+                  )}
+                  {receipt.notes && (
+                    <div className="mt-2 border-t pt-2">
+                      <span className="text-muted-foreground">Nota</span>
+                      <p className="mt-0.5 whitespace-pre-wrap font-medium text-foreground">
+                        {receipt.notes}
+                      </p>
                     </div>
                   )}
                 </div>

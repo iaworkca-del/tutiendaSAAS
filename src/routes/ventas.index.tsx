@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { Download, FileSpreadsheet, MessageCircle, Plus, Receipt } from "lucide-react";
+import { Ban, Download, FileSpreadsheet, MessageCircle, Plus, Receipt } from "lucide-react";
 import { toast } from "sonner";
 import {
   exportSalesToExcel,
@@ -18,6 +18,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -37,8 +46,10 @@ import { useBusinessSettings } from "@/hooks/useBusinessSettings";
 import { useDemoSession } from "@/hooks/useDemoSession";
 import { usePaymentMethods } from "@/hooks/usePaymentMethods";
 import { useSales } from "@/hooks/useSales";
-import { fetchProfileNames } from "@/services/appData";
+import { fetchProfileNames, getErrorMessage, voidSale } from "@/services/appData";
 import { useCompanyCatalog } from "@/hooks/useCompanyCatalog";
+import { blockDemoAction, isReadOnlySession } from "@/lib/demoMode";
+import type { Sale } from "@/types";
 
 export const Route = createFileRoute("/ventas/")({ component: VentasPage });
 
@@ -48,13 +59,17 @@ function VentasPage() {
   const { currentLocationId } = useCurrentLocation();
   const { session } = useDemoSession();
   const { customers } = useCompanyCatalog();
-  const { sales, error, source, isLoading } = useSales(
+  const { sales, error, source, isLoading, reload } = useSales(
     currentLocationId === ALL_LOCATIONS ? undefined : (currentLocationId ?? undefined),
   );
   const [method, setMethod] = useState("all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [profileNames, setProfileNames] = useState<Record<string, string>>({});
+  const [voidTarget, setVoidTarget] = useState<Sale | null>(null);
+  const [voidReason, setVoidReason] = useState("");
+  const [isVoiding, setIsVoiding] = useState(false);
+  const canVoidSales = session?.role === "admin";
   const nameOf = (id?: string | null) => (id ? (profileNames[id] ?? "—") : "—");
 
   useEffect(() => {
@@ -101,6 +116,30 @@ function VentasPage() {
     if (!phone) return;
     const ok = shareSaleReceiptViaWhatsApp(sale, phone, settings.countryCode, exportSettings, formatMoney);
     if (!ok) toast.error("El teléfono del cliente no es válido para WhatsApp.");
+  };
+
+  const handleVoid = async () => {
+    if (isReadOnlySession(session)) {
+      blockDemoAction();
+      return;
+    }
+    if (!voidTarget || !session) return;
+    if (!voidReason.trim()) {
+      toast.error("Describe el motivo de la anulación.");
+      return;
+    }
+    setIsVoiding(true);
+    try {
+      await voidSale(session, voidTarget, voidReason);
+      toast.success(`Venta ${voidTarget.id} anulada.`);
+      setVoidTarget(null);
+      setVoidReason("");
+      await reload();
+    } catch (error) {
+      toast.error(getErrorMessage(error, "No se pudo anular la venta."));
+    } finally {
+      setIsVoiding(false);
+    }
   };
 
   return (
@@ -249,6 +288,21 @@ function VentasPage() {
                           >
                             <MessageCircle className="h-4 w-4" />
                           </Button>
+                          {canVoidSales && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`Anular venta ${sale.id}`}
+                              title="Anular venta"
+                              className="text-destructive hover:text-destructive"
+                              onClick={() => {
+                                setVoidTarget(sale);
+                                setVoidReason("");
+                              }}
+                            >
+                              <Ban className="h-4 w-4" />
+                            </Button>
+                          )}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -258,6 +312,36 @@ function VentasPage() {
           </div>
         </CardContent>
       </Card>
+
+      <Dialog open={!!voidTarget} onOpenChange={(open) => !open && setVoidTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Anular venta {voidTarget?.id}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              Se devolverá el stock vendido al inventario y la venta dejará de contar en
+              reportes, caja y cuentas por cobrar. Esta acción no se puede deshacer.
+            </p>
+            <div className="space-y-1">
+              <Label>Motivo</Label>
+              <Textarea
+                value={voidReason}
+                onChange={(event) => setVoidReason(event.target.value)}
+                placeholder="Describe por qué se anula esta venta..."
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setVoidTarget(null)} disabled={isVoiding}>
+              Cancelar
+            </Button>
+            <Button variant="destructive" onClick={handleVoid} disabled={isVoiding || !voidReason.trim()}>
+              {isVoiding ? "Anulando..." : "Anular venta"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </AppShell>
   );
 }

@@ -62,6 +62,39 @@ const NO_SUPPLIER = "__none__";
 const NO_ACCOUNT = "__none__";
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
+// Una foto de cámara real puede pesar varios MB (varios miles de píxeles de
+// lado) — eso hace que Compras IA tarde mucho y a veces falle por un corte de
+// red a mitad de la subida. Se reduce a un tamaño ya de sobra legible para la
+// IA antes de mandarla, para que sea rápido y confiable. Los PDF se mandan
+// tal cual (Gemini los lee directo, no se pueden "redimensionar" igual).
+async function resizeImageToBase64(
+  file: File,
+  maxDimension = 1600,
+  quality = 0.82,
+): Promise<{ base64: string; mimeType: string }> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("No se pudo procesar la imagen."));
+    img.src = dataUrl;
+  });
+  const scale = Math.min(1, maxDimension / Math.max(image.width, image.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("No se pudo procesar la imagen.");
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const outDataUrl = canvas.toDataURL("image/jpeg", quality);
+  return { base64: outDataUrl.split(",")[1] ?? "", mimeType: "image/jpeg" };
+}
+
 type DocType = "factura" | "nota" | "planilla";
 
 const DOC_TYPE_OPTIONS: {
@@ -228,19 +261,36 @@ function NuevaCompra() {
         return;
       }
 
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = String(reader.result ?? "");
-          resolve(result.split(",")[1] ?? "");
-        };
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(file);
-      });
+      const isPdf =
+        file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+      let base64: string;
+      let mimeType: string;
+      if (isPdf) {
+        base64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const result = String(reader.result ?? "");
+            resolve(result.split(",")[1] ?? "");
+          };
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+        mimeType = "application/pdf";
+      } else {
+        // Fotos de cámara reales pesan varios MB — comprimir antes de mandar
+        // evita que Compras IA tarde de más y falle por un corte de red.
+        ({ base64, mimeType } = await resizeImageToBase64(file));
+      }
 
-      const mimeType =
-        file.type || (file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg");
-      const scanned = await scanInvoice(base64, mimeType, docType === "nota" ? "nota" : "factura");
+      // Un intento extra si falla por un corte de red pasajero (no por un
+      // error real de la IA/documento) — ver el flag `transient` en scanInvoice.
+      let scanned;
+      try {
+        scanned = await scanInvoice(base64, mimeType, docType === "nota" ? "nota" : "factura");
+      } catch (firstError) {
+        if (!(firstError as { transient?: boolean })?.transient) throw firstError;
+        scanned = await scanInvoice(base64, mimeType, docType === "nota" ? "nota" : "factura");
+      }
 
       if (scanned.numeroDocumento) setDocument(scanned.numeroDocumento);
       if (scanned.fecha && /^\d{4}-\d{2}-\d{2}$/.test(scanned.fecha)) setDate(scanned.fecha);

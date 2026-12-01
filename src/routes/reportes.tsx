@@ -2,12 +2,16 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
   BarChart3,
   Boxes,
   CreditCard,
+  DollarSign,
   Download,
   FileSpreadsheet,
   FileText,
+  Percent,
   TrendingUp,
   Users,
 } from "lucide-react";
@@ -61,6 +65,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { DateRangeSelect } from "@/components/reports/DateRangeSelect";
+import { cn } from "@/lib/utils";
 import { useBusinessSettings } from "@/hooks/useBusinessSettings";
 import { useDashboardData } from "@/hooks/useDashboardData";
 import { useDemoSession } from "@/hooks/useDemoSession";
@@ -100,6 +105,56 @@ function Kpi({
   );
 }
 
+// Variación % vs. el periodo anterior (mismo número de días, justo antes del
+// rango elegido). null = no hay base de comparación (periodo anterior en 0).
+function TrendKpi({
+  label,
+  value,
+  deltaPct,
+  icon: Icon,
+}: {
+  label: string;
+  value: string | number;
+  deltaPct: number | null;
+  icon: LucideIcon;
+}) {
+  return (
+    <Card className="shadow-card">
+      <CardContent className="flex items-center gap-3 p-4">
+        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-primary/10 text-primary">
+          <Icon className="h-5 w-5" />
+        </span>
+        <div className="min-w-0">
+          <p className="text-xs text-muted-foreground">{label}</p>
+          <p className="mt-0.5 text-2xl font-black tracking-tight">{value}</p>
+          {deltaPct === null ? (
+            <p className="mt-0.5 text-xs text-muted-foreground">Sin datos del periodo anterior</p>
+          ) : (
+            <p
+              className={cn(
+                "mt-0.5 flex items-center gap-0.5 text-xs font-semibold",
+                deltaPct >= 0 ? "text-emerald-600" : "text-destructive",
+              )}
+            >
+              {deltaPct >= 0 ? (
+                <ArrowUpRight className="h-3 w-3" />
+              ) : (
+                <ArrowDownRight className="h-3 w-3" />
+              )}
+              {Math.abs(deltaPct).toFixed(1)}% vs. periodo anterior
+            </p>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function pctChange(current: number, previous: number): number | null {
+  if (previous === 0) return current === 0 ? 0 : null;
+  return ((current - previous) / previous) * 100;
+}
+
 function Reportes() {
   const { formatMoney, settings } = useBusinessSettings();
   const { currentLocationId } = useCurrentLocation();
@@ -129,6 +184,32 @@ function Reportes() {
     [allSales, effectiveFrom, effectiveTo],
   );
 
+  // Periodo anterior: mismo número de días, justo antes del rango elegido
+  // (o de los últimos 30 días por defecto) — base para "variación vs. periodo anterior".
+  const periodDays = useMemo(() => {
+    const start = new Date(`${effectiveFrom}T00:00:00`);
+    const end = new Date(`${effectiveTo}T00:00:00`);
+    return Math.round((end.getTime() - start.getTime()) / 86_400_000) + 1;
+  }, [effectiveFrom, effectiveTo]);
+  const previousFrom = useMemo(() => {
+    const d = new Date(`${effectiveFrom}T00:00:00`);
+    d.setDate(d.getDate() - periodDays);
+    return isoDate(d);
+  }, [effectiveFrom, periodDays]);
+  const previousTo = useMemo(() => {
+    const d = new Date(`${effectiveFrom}T00:00:00`);
+    d.setDate(d.getDate() - 1);
+    return isoDate(d);
+  }, [effectiveFrom]);
+  const previousSales = useMemo(
+    () => filterSalesByDate(allSales, previousFrom, previousTo),
+    [allSales, previousFrom, previousTo],
+  );
+  const previousSalesTotal = useMemo(
+    () => previousSales.reduce((sum, sale) => sum + sale.total, 0),
+    [previousSales],
+  );
+
   // Reporte diario: ventas por día con sus productos, cantidad y utilidad.
   const { isReady } = useDemoSession();
   const [dailyReport, setDailyReport] = useState<DailyProfitDay[]>([]);
@@ -153,6 +234,30 @@ function Reportes() {
       active = false;
     };
   }, [isReady, effectiveFrom, effectiveTo, currentLocationId]);
+
+  // Utilidad del periodo anterior, solo el total (para la variación) — no
+  // hace falta el detalle por producto como en dailyReport.
+  const [previousTotalProfit, setPreviousTotalProfit] = useState<number | null>(null);
+  useEffect(() => {
+    if (!isReady) return;
+    let active = true;
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    void fetchDailyProfitReport(
+      tz,
+      previousFrom,
+      previousTo,
+      currentLocationId === ALL_LOCATIONS ? undefined : (currentLocationId ?? undefined),
+    )
+      .then((rows) => {
+        if (active) setPreviousTotalProfit(rows.reduce((sum, day) => sum + day.totalProfit, 0));
+      })
+      .catch(() => {
+        if (active) setPreviousTotalProfit(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isReady, previousFrom, previousTo, currentLocationId]);
 
   const salesByDayRange = useMemo(() => {
     const totals = new Map<string, number>();
@@ -193,6 +298,19 @@ function Reportes() {
     };
   }, [filteredSales]);
 
+  const totalProfit = useMemo(
+    () => dailyReport.reduce((sum, day) => sum + day.totalProfit, 0),
+    [dailyReport],
+  );
+  const periodSalesTotal = useMemo(
+    () => filteredSales.reduce((sum, sale) => sum + sale.total, 0),
+    [filteredSales],
+  );
+  const grossMarginPct = periodSalesTotal > 0 ? (totalProfit / periodSalesTotal) * 100 : 0;
+  const salesVariationPct = pctChange(periodSalesTotal, previousSalesTotal);
+  const profitVariationPct =
+    previousTotalProfit === null ? null : pctChange(totalProfit, previousTotalProfit);
+
   const lowStock = data.lowStockProducts;
   const rangeTotal = useMemo(
     () => data.salesByCategory.reduce((acc, row) => acc + (row.value || 0), 0),
@@ -224,6 +342,10 @@ function Reportes() {
       creditTotal: creditSummary.creditTotal,
       pending: creditSummary.pending,
       creditCount: creditSummary.creditCount,
+      netProfit: totalProfit,
+      grossMarginPct,
+      salesVariationPct,
+      profitVariationPct,
     },
     sales: filteredSales.map((s) => ({
       id: s.id,
@@ -429,7 +551,7 @@ function Reportes() {
         </Card>
       </div>
 
-      <div className="mt-4 grid gap-3 grid-cols-2 lg:grid-cols-4">
+      <div className="mt-4 grid gap-3 grid-cols-2 lg:grid-cols-5">
         <Kpi label="Ventas de contado" value={formatMoney(creditSummary.cashTotal)} icon={TrendingUp} />
         <Kpi
           label="Ventas a crédito"
@@ -438,6 +560,23 @@ function Reportes() {
         />
         <Kpi label="Pendiente de cobro" value={formatMoney(creditSummary.pending)} icon={AlertTriangle} />
         <Kpi label="Ventas a crédito (cant.)" value={creditSummary.creditCount} icon={CreditCard} />
+        <Kpi label="Utilidad neta" value={formatMoney(totalProfit)} icon={DollarSign} />
+      </div>
+
+      <div className="mt-3 grid gap-3 grid-cols-1 sm:grid-cols-3">
+        <Kpi label="Margen bruto" value={`${grossMarginPct.toFixed(1)}%`} icon={Percent} />
+        <TrendKpi
+          label="Ventas vs. periodo anterior"
+          value={formatMoney(periodSalesTotal)}
+          deltaPct={salesVariationPct}
+          icon={TrendingUp}
+        />
+        <TrendKpi
+          label="Utilidad vs. periodo anterior"
+          value={formatMoney(totalProfit)}
+          deltaPct={profitVariationPct}
+          icon={DollarSign}
+        />
       </div>
 
       <Card className="mt-4 shadow-card">

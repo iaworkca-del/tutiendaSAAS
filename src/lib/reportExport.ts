@@ -40,12 +40,30 @@ export interface ReportExportData {
   salesByMethod: ReportExportRow[];
   salesByDay: { day: string; total: number }[];
   topProducts: ReportExportProduct[];
-  credit: { cashTotal: number; creditTotal: number; pending: number; creditCount: number };
+  credit: {
+    cashTotal: number;
+    creditTotal: number;
+    pending: number;
+    creditCount: number;
+    /** Utilidad neta del periodo (ingreso - costo; no hay módulo de gastos operativos). */
+    netProfit: number;
+    /** netProfit / ventas del periodo, en %. */
+    grossMarginPct: number;
+    /** % vs. el mismo número de días justo antes del rango. null = sin base de comparación. */
+    salesVariationPct: number | null;
+    profitVariationPct: number | null;
+  };
   sales: ReportExportSaleRow[];
 }
 
 function fileStamp(rangeLabel: string): string {
   return rangeLabel.replace(/[^a-z0-9]+/gi, "_").toLowerCase();
+}
+
+function formatVariation(pct: number | null): string {
+  if (pct === null) return "Sin datos del periodo anterior";
+  const sign = pct >= 0 ? "+" : "";
+  return `${sign}${pct.toFixed(1)}%`;
 }
 
 export async function exportReportToExcel(
@@ -70,6 +88,11 @@ export async function exportReportToExcel(
     ["Ventas a crédito", data.credit.creditTotal],
     ["Pendiente de cobro", data.credit.pending],
     ["Cantidad de ventas a crédito", data.credit.creditCount],
+    [],
+    ["Utilidad neta", data.credit.netProfit],
+    ["Margen bruto", `${data.credit.grossMarginPct.toFixed(1)}%`],
+    ["Variación de ventas vs. periodo anterior", formatVariation(data.credit.salesVariationPct)],
+    ["Variación de utilidad vs. periodo anterior", formatVariation(data.credit.profitVariationPct)],
   ]);
   resumen["!cols"] = [{ wch: 28 }, { wch: 16 }];
   XLSX.utils.book_append_sheet(wb, resumen, "Resumen");
@@ -201,6 +224,17 @@ export async function exportReportToPdf(
       ["Ventas a crédito", money(data.credit.creditTotal)],
       ["Pendiente de cobro", money(data.credit.pending)],
       ["Cantidad de ventas a crédito", String(data.credit.creditCount)],
+    ],
+  );
+
+  sectionTitle("Utilidad y variación");
+  runTable(
+    ["Indicador", "Valor"],
+    [
+      ["Utilidad neta", money(data.credit.netProfit)],
+      ["Margen bruto", `${data.credit.grossMarginPct.toFixed(1)}%`],
+      ["Variación de ventas vs. periodo anterior", formatVariation(data.credit.salesVariationPct)],
+      ["Variación de utilidad vs. periodo anterior", formatVariation(data.credit.profitVariationPct)],
     ],
   );
 

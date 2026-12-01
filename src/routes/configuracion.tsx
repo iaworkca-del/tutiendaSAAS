@@ -59,6 +59,16 @@ const EXTERNAL_SOURCE_LABELS: Record<ExternalCatalogSource, string> = {
   menu_digital: "Menú Digital",
 };
 
+// Ambas fuentes soportan "Importar productos" (trae el catálogo existente,
+// UNA vez, y lo deja vinculado). Para Menú Digital, después de esa primera
+// importación el flujo se invierte: Tu Tienda pasa a ser la fuente de verdad
+// y cada alta/edición de producto se sincroniza automáticamente hacia allá
+// (sync-product-to-external) — por eso el aviso debajo del botón.
+const SUPPORTS_CATALOG_IMPORT: Record<ExternalCatalogSource, boolean> = {
+  katalogo_digital: true,
+  menu_digital: true,
+};
+
 function generateWebhookSecret(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(24));
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -631,14 +641,20 @@ function Configuracion() {
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>
-                          <DemoGuardedButton
-                            size="sm"
-                            variant="outline"
-                            disabled={importingSource === source}
-                            onAllowedClick={() => handleImportCatalog(source)}
-                          >
-                            {importingSource === source ? "Importando..." : "Importar productos"}
-                          </DemoGuardedButton>
+                          {SUPPORTS_CATALOG_IMPORT[source] ? (
+                            <DemoGuardedButton
+                              size="sm"
+                              variant="outline"
+                              disabled={importingSource === source}
+                              onAllowedClick={() => handleImportCatalog(source)}
+                            >
+                              {importingSource === source ? "Importando..." : "Importar productos"}
+                            </DemoGuardedButton>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">
+                              Tus productos salen automáticamente hacia {EXTERNAL_SOURCE_LABELS[source]} al crearlos/editarlos.
+                            </span>
+                          )}
                         </>
                       )}
                       <DemoGuardedButton
@@ -650,6 +666,12 @@ function Configuracion() {
                       </DemoGuardedButton>
                     </div>
                   </div>
+                  {link && source === "menu_digital" && (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Después de importar, lo que crees o edites en Tu Tienda se sincroniza
+                      automáticamente hacia Menú Digital.
+                    </p>
+                  )}
                 </div>
               );
             })}

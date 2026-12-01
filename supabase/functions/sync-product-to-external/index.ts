@@ -23,6 +23,7 @@ function json(body: unknown, status = 200) {
 // Mismo mapa que import-external-catalog: URL base del Worker de cada fuente.
 const SOURCE_BASE_URL: Record<string, string> = {
   katalogo_digital: "https://katalog-digital.katalogdigital.workers.dev",
+  menu_digital: "https://menu-digital.iaworkca.workers.dev",
 };
 
 Deno.serve(async (req) => {
@@ -57,14 +58,16 @@ Deno.serve(async (req) => {
       : [];
     if (!productIds.length) return json({ ok: true, synced: 0 });
 
-    // Sin integración activa para esta empresa: no hay nada que hacer.
-    const { data: link } = await admin
+    // Sin integración activa para esta empresa: no hay nada que hacer. Puede
+    // tener un link para Katálogo Digital o para Menú Digital (o ninguno).
+    const { data: links } = await admin
       .from("external_catalog_links")
       .select("id, source, external_slug, external_business_id, webhook_secret, active")
       .eq("company_id", companyId)
-      .eq("source", "katalogo_digital")
-      .maybeSingle();
-    if (!link || !link.active) return json({ ok: true, synced: 0 });
+      .eq("active", true)
+      .in("source", Object.keys(SOURCE_BASE_URL));
+    const link = (links ?? [])[0];
+    if (!link) return json({ ok: true, synced: 0 });
     const baseUrl = SOURCE_BASE_URL[link.source];
     if (!baseUrl) return json({ ok: true, synced: 0 });
     const slug = link.external_slug || link.external_business_id;

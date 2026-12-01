@@ -266,6 +266,7 @@ function mapSale(row: SaleRow, items: SaleItemRow[], orderNumber?: string | null
     sellerId: (row as unknown as { created_by?: string | null }).created_by ?? null,
     locationId: (row as unknown as { location_id?: string | null }).location_id ?? null,
     orderNumber: orderNumber ?? null,
+    notes: (row as unknown as { notes?: string | null }).notes ?? null,
   };
 }
 
@@ -430,7 +431,7 @@ export async function fetchSales(companyId?: string, locationId?: string): Promi
   let salesQuery = (supabase as any)
     .from("sales")
     .select(
-      "id, company_id, location_id, customer_id, sale_number, document_type, payment_method, customer_name, sale_date, subtotal, tax, total, status, created_by, is_demo_data, created_at, updated_at, deleted_at, exchange_rate, exchange_rate_currency, balance_due, payment_reference",
+      "id, company_id, location_id, customer_id, sale_number, document_type, payment_method, customer_name, sale_date, subtotal, tax, total, status, created_by, is_demo_data, created_at, updated_at, deleted_at, exchange_rate, exchange_rate_currency, balance_due, payment_reference, notes",
     )
     .is("deleted_at", null);
   if (companyId) salesQuery = salesQuery.eq("company_id", companyId);
@@ -787,6 +788,7 @@ export interface PublicReceipt {
   balanceDue: number | null;
   exchangeRate: number | null;
   exchangeRateCurrency: string | null;
+  notes: string | null;
   items: PublicReceiptItem[];
   company: {
     name: string;
@@ -821,6 +823,7 @@ export async function fetchPublicReceipt(saleId: string): Promise<PublicReceipt 
     balanceDue: row.balance_due != null ? Number(row.balance_due) : null,
     exchangeRate: row.exchange_rate != null ? Number(row.exchange_rate) : null,
     exchangeRateCurrency: row.exchange_rate_currency ?? null,
+    notes: row.notes ?? null,
     items: ((row.items ?? []) as Record<string, any>[]).map((item) => ({
       productName: item.product_name,
       variantLabel: item.variant_label ?? null,
@@ -3185,6 +3188,16 @@ export async function completeOrderAsSale(
   const payload = (typeof data === "object" && data !== null ? data : {}) as { sale_id?: string };
   if (!payload.sale_id) throw new Error("Supabase no devolvió el ID de la venta.");
 
+  // complete_order no traspasa la nota del pedido a la venta; se copia aparte
+  // con un UPDATE directo (en vez de tocar ese RPC) para no arriesgar el mismo
+  // problema de caché de PostgREST que tuvimos con funciones nuevas.
+  if (order.notes?.trim()) {
+    await (supabase as any)
+      .from("sales")
+      .update({ notes: order.notes.trim() })
+      .eq("id", payload.sale_id);
+  }
+
   syncProductsToExternalCatalogs(options.companyId, order.items.map((item) => item.productId));
 
   return fetchSaleById(payload.sale_id, options.companyId);
@@ -3291,6 +3304,45 @@ export async function fetchSalePayments(saleId: string): Promise<SalePayment[]> 
     notes: (row.notes as string) ?? null,
     createdAt: normalizeDate(row.created_at as string),
   }));
+}
+
+// Anula una venta ya registrada (contado o credito): devuelve el stock
+// pendiente al inventario y la saca de Cuentas por Cobrar / reportes / caja.
+//
+// Implementado sobre dos mecanismos ya existentes (devolución completa +
+// marcar la venta como eliminada) en vez de un RPC dedicado, porque el
+// caché de PostgREST de este proyecto se quedó sin refrescar las funciones
+// SQL nuevas (problema de la plataforma Supabase, reportado a soporte) y
+// create_return / el UPDATE directo a "sales" ya estaban en caché de antes.
+export async function voidSale(session: DemoSession, sale: Sale, reason: string) {
+  const saleId = sale.databaseId ?? sale.id;
+  const items = await fetchSaleItemsForReturn(saleId);
+  const pending = items
+    .map((item) => ({
+      saleItemId: item.id,
+      productId: item.productId ?? "",
+      variantId: item.variantId,
+      qty: item.qty - item.alreadyReturned,
+      unitPrice: item.unitPrice,
+    }))
+    .filter((item) => item.qty > 0.0005 && item.productId);
+
+  if (pending.length) {
+    // Solo se reembolsa en efectivo si ya estaba pagada por completo: una
+    // venta a crédito con saldo pendiente nunca recibió ese dinero en caja.
+    await createReturn(session, {
+      saleId,
+      reason,
+      items: pending,
+      refundCash: (sale.balanceDue ?? 0) <= 0,
+    });
+  }
+
+  const { error } = await (supabase as any)
+    .from("sales")
+    .update({ deleted_at: new Date().toISOString(), balance_due: 0 })
+    .eq("id", saleId);
+  if (error) throw error;
 }
 
 export async function registerSalePayment(
@@ -3638,12 +3690,17 @@ export async function scanInvoice(
     body: { image_base64: imageBase64, mime_type: mimeType, document_type: documentType },
   });
   if (error) {
-    throw new Error(
-      await invokeFunctionError(
-        error,
-        "No se pudo leer la factura. Verifica que la Edge Function 'scan-invoice' esté desplegada.",
-      ),
+    const message = await invokeFunctionError(
+      error,
+      "No se pudo leer la factura por un corte de conexión. Intenta de nuevo.",
     );
+    // Sin `context.json` = nunca llegó respuesta del servidor (corte de red a
+    // mitad de subida, típico con fotos grandes) — se marca para que quien
+    // llama pueda reintentar una vez; un error CON respuesta (ej. la IA
+    // rechazó el documento) no se marca, porque reintentar no cambiaría nada.
+    const hasResponse =
+      typeof (error as { context?: { json?: unknown } })?.context?.json === "function";
+    throw Object.assign(new Error(message), { transient: !hasResponse });
   }
   if (data?.error) throw new Error(data.error);
   return {
@@ -4192,6 +4249,32 @@ export async function createCompany(input: CreateCompanyInput) {
     }
   }
   return data;
+}
+
+export interface PlatformFullBackupResult {
+  path: string;
+  fileName: string;
+  signedUrl: string;
+  sizeBytes: number;
+  companiesCount: number;
+  counts: Record<string, number>;
+  generatedAt: string;
+}
+
+// Respaldo completo de TODAS las empresas (Super Admin). Corre en el servidor
+// (service role) porque necesita leer todas las tablas sin el filtro de RLS
+// por company_id — ver supabase/functions/admin-full-backup.
+export async function triggerPlatformFullBackup(): Promise<PlatformFullBackupResult> {
+  const { data, error } = await supabase.functions.invoke("admin-full-backup", { body: {} });
+  if (error) {
+    throw new Error(
+      await invokeFunctionError(
+        error,
+        "No se pudo generar el respaldo. Verifica que la Edge Function 'admin-full-backup' esté desplegada en Supabase.",
+      ),
+    );
+  }
+  return data as PlatformFullBackupResult;
 }
 
 export async function fetchAdminStats(): Promise<AdminStats> {
